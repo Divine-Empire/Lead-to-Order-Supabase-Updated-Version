@@ -36,7 +36,7 @@ const cleanSearch = (s) => s.replace(/[%*\\_]/g, " ").replace(/\s+/g, " ").trim(
 const TYPE_LABEL = { lead: "Lead", enquiry: "Enquiry" };
 
 function FosEnquiries() {
-  const { showNotification, currentUser, isAdmin } = useContext(AuthContext) || {};
+  const { showNotification, currentUser, isAdmin, fosAlternateAccess } = useContext(AuthContext) || {};
   const admin = Boolean(isAdmin && isAdmin());
 
   const [names, setNames] = useState(undefined); // undefined = still working out whose records to show; null = everyone
@@ -49,31 +49,16 @@ function FosEnquiries() {
   const [totalResults, setTotalResults] = useState(0);
   const fetchIdRef = useRef(0);
 
-  // Whose records: admin = all; otherwise own Full Name + the Settings list,
-  // read fresh so a change in Settings applies without logging in again.
+  // Whose records: admin = all; otherwise own Full Name + the Settings list
+  // (fosAlternateAccess from the auth context, refreshed by the session re-check).
+  const fosKey = JSON.stringify(fosAlternateAccess || []);
   useEffect(() => {
-    let cancelled = false;
     if (admin) {
       setNames(null);
-      return undefined;
+      return;
     }
-    (async () => {
-      let extra = [];
-      try {
-        const { data, error } = await supabase
-          .from("login")
-          .select("fos_alternate_access")
-          .eq("username", currentUser?.username || "")
-          .maybeSingle();
-        if (error) throw error;
-        extra = data?.fos_alternate_access || [];
-      } catch (err) {
-        console.error("Could not load FOS alternate access:", err);
-      }
-      if (!cancelled) setNames([currentUser?.fullName, ...extra].filter(Boolean));
-    })();
-    return () => { cancelled = true; };
-  }, [admin, currentUser?.username, currentUser?.fullName]);
+    setNames([currentUser?.fullName, ...JSON.parse(fosKey)].filter(Boolean));
+  }, [admin, fosKey, currentUser?.fullName]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(cleanSearch(searchQuery)), 400);

@@ -81,6 +81,14 @@ function App() {
       return []
     }
   })
+  const [fosAlternateAccess, setFosAlternateAccess] = useState(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem("fosAlternateAccess") || "[]")
+      return Array.isArray(v) ? v : []
+    } catch {
+      return []
+    }
+  })
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   // A stored session is re-checked against the login table before any page
   // renders (see below); until then the routes are held back.
@@ -109,53 +117,9 @@ function App() {
       setCurrentUser(parsedUser)
       setUserType(storedUserType)
 
-      // Fetch latest alternate_access + full_name + restricted_lead_sources
-      // from database to ensure it's always up-to-date
+      // Re-check the session via app_session (access, role, pages, scoping).
       const fetchLatestAlternateAccess = async () => {
-        try {
-          const { data, error } = await supabase
-            .from('login')
-            .select('usertype, alternate_access, full_name, restricted_lead_sources, page_access, can_login')
-            .eq('username', parsedUser.username)
-            .maybeSingle()
-
-          // The stored username isn't in the login table (e.g. edited in
-          // DevTools, or the account was deleted) or sign-in was switched off: don't trust the session.
-          if (!error && (!data || data.can_login === false)) {
-            endInvalidSession()
-            return
-          }
-
-          if (!error && data) {
-            // The role always comes from the DB, never from localStorage.
-            const verifiedUserType = data.usertype || null
-            setUserType(verifiedUserType)
-            if (verifiedUserType) localStorage.setItem("userType", verifiedUserType)
-            else localStorage.removeItem("userType")
-            const latestAlternateAccess = data.alternate_access || null
-            const latestFullName = data.full_name || parsedUser.fullName || null
-            const latestRestrictedLeadSources = data.restricted_lead_sources || []
-            setAlternateAccess(latestAlternateAccess)
-            setRestrictedLeadSources(latestRestrictedLeadSources)
-            applyPageAccess(data.page_access)
-            setCurrentUser(prev => ({ ...(prev || parsedUser), fullName: latestFullName }))
-            localStorage.setItem("alternateAccess", latestAlternateAccess || '')
-            localStorage.setItem("restrictedLeadSources", JSON.stringify(latestRestrictedLeadSources))
-            localStorage.setItem("currentUser", JSON.stringify({ ...parsedUser, fullName: latestFullName }))
-            // Fetch data with latest alternate_access, scoped by full_name (matches SC Assigned)
-            fetchUserData(latestFullName, verifiedUserType, latestAlternateAccess, latestRestrictedLeadSources)
-          } else {
-            // Fallback to stored value if database fetch fails
-            const storedAlternateAccess = localStorage.getItem("alternateAccess")
-            let storedRestrictedLeadSources = []
-            try { storedRestrictedLeadSources = JSON.parse(localStorage.getItem("restrictedLeadSources") || "[]") } catch { /* keep [] */ }
-            setAlternateAccess(storedAlternateAccess || null)
-            setRestrictedLeadSources(storedRestrictedLeadSources)
-            fetchUserData(parsedUser.fullName, storedUserType, storedAlternateAccess, storedRestrictedLeadSources)
-          }
-        } catch (err) {
-          console.error("Error fetching alternate_access:", err)
-          // Fallback to stored value
+        const fallback = () => {
           const storedAlternateAccess = localStorage.getItem("alternateAccess")
           let storedRestrictedLeadSources = []
           try { storedRestrictedLeadSources = JSON.parse(localStorage.getItem("restrictedLeadSources") || "[]") } catch { /* keep [] */ }
@@ -163,9 +127,32 @@ function App() {
           setRestrictedLeadSources(storedRestrictedLeadSources)
           fetchUserData(parsedUser.fullName, storedUserType, storedAlternateAccess, storedRestrictedLeadSources)
         }
+        // A session stored by the previous version has no loginId: log in again once.
+        if (!parsedUser.loginId) {
+          endInvalidSession()
+          return
+        }
+        try {
+          const { data, error } = await supabase.rpc('app_session', { p_system: 'lto', p_login_id: parsedUser.loginId })
+          if (error) {
+            console.error("Error checking session:", error)
+            fallback()
+            return
+          }
+          // null = user removed, login disabled or LTO access removed.
+          if (!data) {
+            endInvalidSession()
+            return
+          }
+          const info = applySessionPayload(data, parsedUser)
+          fetchUserData(info.fullName, data.role, info.alternateAccess, info.restricted)
+        } catch (err) {
+          console.error("Error checking session:", err)
+          fallback()
+        }
       }
 
-      fetchLatestAlternateAccess().finally(() => setSessionChecked(true))
+            fetchLatestAlternateAccess().finally(() => setSessionChecked(true))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -177,23 +164,16 @@ function App() {
   useEffect(() => {
     if (!isAuthenticated) return undefined
     const verifySession = async () => {
-      const username = currentUserRef.current?.username
-      if (!username) return
+      const loginId = currentUserRef.current?.loginId
+      if (!loginId) return
       try {
-        const { data, error } = await supabase
-          .from('login')
-          .select('usertype, page_access, can_login')
-          .eq('username', username)
-          .maybeSingle()
-        if (error) return
-        if (data) applyPageAccess(data.page_access) // an admin's change reaches an open session on the next focus / check
-        if (!data || data.can_login === false) {
+        const { data, error } = await supabase.rpc('app_session', { p_system: 'lto', p_login_id: loginId })
+        if (error) return // network / server problem: keep the session
+        if (!data) {
           endInvalidSession()
-        } else if ((data.usertype || null) !== userTypeRef.current) {
-          setUserType(data.usertype || null)
-          if (data.usertype) localStorage.setItem("userType", data.usertype)
-          else localStorage.removeItem("userType")
+          return
         }
+        applySessionPayload(data, currentUserRef.current)
       } catch {
         /* ignore: keep the current session */
       }
@@ -320,52 +300,33 @@ function App() {
 
   const login = async (username, password) => {
     try {
-      // Query Supabase login table - now also fetching alternate_access + full_name + restricted_lead_sources
-      const { data, error } = await supabase
-        .from('login')
-        .select('username, usertype, alternate_access, full_name, restricted_lead_sources, page_access, can_login')
-        .eq('username', username)
-        .eq('password', password)
-        .single()
+      const { data, error } = await supabase.rpc('app_login', { p_system: 'lto', p_username: username, p_password: password })
 
-      // Contact-only entries (can_login = false) never sign in.
-      if (error || data?.can_login === false) {
-        if (error) console.error("Login error:", error);
+      if (error) {
+        console.error("Login error:", error);
+        showNotification("An error occurred during login", "error");
+        return false;
+      }
+      if (!data) {
         showNotification("Invalid credentials", "error");
         return false;
       }
 
-      if (data) {
-        // Store user info
-        const userInfo = {
-          username: data.username,
-          fullName: data.full_name || null,
-          loginTime: new Date().toISOString()
-        }
-        const loginRestrictedLeadSources = data.restricted_lead_sources || [];
-
-        setIsAuthenticated(true);
-        setCurrentUser(userInfo);
-        setUserType(data.usertype);
-        setAlternateAccess(data.alternate_access || null);
-        setRestrictedLeadSources(loginRestrictedLeadSources);
-        applyPageAccess(data.page_access);
-
-        localStorage.setItem("isAuthenticated", "true");
-        localStorage.setItem("currentUser", JSON.stringify(userInfo));
-        localStorage.setItem("userType", data.usertype);
-        localStorage.setItem("alternateAccess", data.alternate_access || '');
-        localStorage.setItem("restrictedLeadSources", JSON.stringify(loginRestrictedLeadSources));
-
-        // Fetch data based on user type FROM SUPABASE, scoped by full_name + alternate_access (or lead source restriction)
-        await fetchUserData(data.full_name, data.usertype, data.alternate_access, loginRestrictedLeadSources);
-
-        showNotification(`Welcome, ${username}! (${data.usertype})`, "success");
-        return true;
-      } else {
-        showNotification("Invalid credentials", "error");
-        return false;
+      const userInfo = {
+        loginId: data.login_id,
+        username: data.username,
+        fullName: data.full_name || null,
+        loginTime: new Date().toISOString()
       }
+      const info = applySessionPayload(data, userInfo)
+      setIsAuthenticated(true);
+      localStorage.setItem("isAuthenticated", "true");
+
+      // Fetch data based on user type FROM SUPABASE, scoped by full_name + alternate_access (or lead source restriction)
+      await fetchUserData(info.fullName, data.role, info.alternateAccess, info.restricted);
+
+      showNotification(`Welcome, ${username}! (${data.role})`, "success");
+      return true;
     } catch (error) {
       console.error("Login error:", error);
       showNotification("An error occurred during login", "error");
@@ -384,6 +345,8 @@ function App() {
     setAlternateAccess(null);
     setRestrictedLeadSources([]);
     setPageAccess(null);
+    setFosAlternateAccess([]);
+    localStorage.removeItem("fosAlternateAccess");
     localStorage.removeItem("pageAccess");
     localStorage.removeItem("isAuthenticated");
     localStorage.removeItem("currentUser");
@@ -462,6 +425,30 @@ function App() {
     return Array.isArray(restrictedLeadSources) ? restrictedLeadSources : [];
   }
 
+  // Applies an app_login / app_session payload to state + localStorage; returns the values used for data scoping.
+  function applySessionPayload(payload, baseUser) {
+    const lto = payload.lto || {}
+    const role = payload.role || null
+    const fullName = payload.full_name || baseUser?.fullName || null
+    const alt = lto.alternate_access || null
+    const restricted = Array.isArray(lto.restricted_lead_sources) ? lto.restricted_lead_sources : []
+    const fos = Array.isArray(lto.fos_alternate_access) ? lto.fos_alternate_access : []
+    const user = { ...(baseUser || {}), loginId: payload.login_id, username: payload.username || baseUser?.username, fullName }
+    setUserType(role)
+    if (role) localStorage.setItem("userType", role)
+    else localStorage.removeItem("userType")
+    setAlternateAccess(alt)
+    setRestrictedLeadSources(restricted)
+    setFosAlternateAccess((prev) => (JSON.stringify(prev) === JSON.stringify(fos) ? prev : fos))
+    applyPageAccess(role === "admin" ? null : payload.pages) // admins stay unrestricted
+    setCurrentUser((prev) => (prev && prev.loginId === user.loginId && prev.fullName === user.fullName && prev.username === user.username ? prev : { ...(prev || {}), ...user }))
+    localStorage.setItem("alternateAccess", alt || '')
+    localStorage.setItem("restrictedLeadSources", JSON.stringify(restricted))
+    localStorage.setItem("fosAlternateAccess", JSON.stringify(fos))
+    localStorage.setItem("currentUser", JSON.stringify(user))
+    return { fullName, alternateAccess: alt, restricted }
+  }
+
   // Keeps the page list in state + localStorage (only rewrites when it actually changed).
   function applyPageAccess(list) {
     const next = Array.isArray(list) ? list : null
@@ -509,6 +496,8 @@ function App() {
       userType, 
       isAdmin: isAdmin,
       alternateAccess,
+      loginId: currentUser?.loginId || null,
+      fosAlternateAccess,
       getUsernamesToFilter,
       restrictedLeadSources,
       hasLeadSourceRestriction,

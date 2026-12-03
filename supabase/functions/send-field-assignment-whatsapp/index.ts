@@ -29,9 +29,9 @@
 //   persons         optional: restrict to these names
 //   testPhone       optional 10-digit number: send the first person's message there instead and do
 //                   NOT touch the assignment row (for testing the approved template)
-// Recipients: an assigned person is messaged only if the "Enquiry Assigned to Field Person" event
-// (lto_notification_events.field_assignment) is ticked for their user in Settings. The user is
-// found by Full Name (upper-cased, space-collapsed) and the number is login.whatsapp_number.
+// Recipients: an assigned person is messaged only if they have Lead-To-Order access with WhatsApp on
+// (user_access.whatsapp_enabled) and a user_grants row on app_catalog lto/field_assignment with channel
+// whatsapp/both. The user is found (among LTO-access logins) by Full Name (upper-cased, space-collapsed) and the number is login.whatsapp_number.
 // Messages go to 91 + a valid 10-digit number; anything else (no such user, event not ticked,
 // missing / invalid number) is recorded as failed with the reason.
 //
@@ -109,15 +109,39 @@ Deno.serve(async (req) => {
 
     // Recipients: a person is messaged only if the "Enquiry Assigned to Field Person" event
     // (field_assignment) is ticked for their user in Settings; the number is login.whatsapp_number.
-    const [{ data: users, error: uErr }, { data: rules, error: rErr }, { data: ev }] = await Promise.all([
-      db.from("login").select("id, full_name, whatsapp_number"),
-      db.from("lto_notification_rules").select("login_id").eq("event_key", "field_assignment").eq("target_type", "user").eq("is_active", true),
+    const [{ data: sysRow, error: sErr }, { data: svcRow, error: vErr }, { data: ev }] = await Promise.all([
+      db.from("app_catalog").select("id").eq("kind", "system").eq("key", "lto").maybeSingle(),
+      db.from("app_catalog").select("id").eq("kind", "service").eq("system", "lto").eq("key", "field_assignment").maybeSingle(),
       db.from("lto_notification_events").select("is_active").eq("event_key", "field_assignment").maybeSingle(),
     ]);
-    if (uErr) throw uErr;
-    if (rErr) throw rErr;
+    if (sErr) throw sErr;
+    if (vErr) throw vErr;
     if (!testPhone && ev && ev.is_active === false) return json({ success: true, sent: 0, skipped: "event_inactive" });
-    const enabledIds = new Set((rules ?? []).map((r: { login_id: string }) => r.login_id));
+
+    // People with Lead-To-Order access (and their WhatsApp master switch).
+    const { data: access, error: accErr } = sysRow
+      ? await db.from("user_access").select("login_id, whatsapp_enabled").eq("system_id", sysRow.id)
+      : { data: [], error: null };
+    if (accErr) throw accErr;
+    const waOn = new Map<string, boolean>(
+      (access ?? []).map((r: { login_id: string; whatsapp_enabled: boolean | null }) => [r.login_id, r.whatsapp_enabled === true]),
+    );
+    const accessIds = [...waOn.keys()];
+    const { data: users, error: usrErr } = accessIds.length
+      ? await db.from("login").select("id, full_name, whatsapp_number").in("id", accessIds)
+      : { data: [], error: null };
+    if (usrErr) throw usrErr;
+
+    // User grants on the field_assignment service whose channel includes WhatsApp.
+    const { data: grants, error: rErr } = svcRow
+      ? await db.from("user_grants").select("login_id, conditions").eq("catalog_id", svcRow.id).eq("allowed", true).not("login_id", "is", null)
+      : { data: [], error: null };
+    if (rErr) throw rErr;
+    const enabledIds = new Set(
+      (grants ?? [])
+        .filter((g: { conditions: { channel?: string } | null }) => ["whatsapp", "both"].includes(g.conditions?.channel ?? "whatsapp"))
+        .map((g: { login_id: string }) => g.login_id),
+    );
     const userByName = new Map<string, { id: string; whatsapp_number: string | null }>(
       (users ?? []).map((u: { id: string; full_name: string; whatsapp_number: string | null }) => [norm(u.full_name), u]),
     );
@@ -138,6 +162,9 @@ Deno.serve(async (req) => {
         const user = userByName.get(norm(person));
         if (!testPhone) {
           if (!user) return { person, phone: null, status: "failed", at, error: "No user with this name in Settings" };
+          if (!waOn.get(user.id)) {
+            return { person, phone: null, status: "failed", at, error: "WhatsApp is switched off for this user in Settings" };
+          }
           if (!enabledIds.has(user.id)) {
             return { person, phone: null, status: "failed", at, error: "Enquiry Assigned to Field Person is not ticked for this user in Settings" };
           }

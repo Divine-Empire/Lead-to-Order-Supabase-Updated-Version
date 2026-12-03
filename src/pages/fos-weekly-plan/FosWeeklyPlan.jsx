@@ -2,7 +2,6 @@ import { useState, useEffect, useRef, useContext, useCallback, useMemo } from "r
 import { RefreshCw, Plus } from "lucide-react";
 import { FilterSearch, filterControlClass } from "../../components/FilterBar";
 import LoadingSpinner from "../../components/LoadingSpinner";
-import supabase from "../../utils/supabase";
 import { AuthContext } from "../../App";
 import {
   DAY_NAMES, weekInfo, weeksOfFy, shortDate, currentWeekStart, previousWeekStart, currentFyStartYear, fyLabelOf,
@@ -85,7 +84,7 @@ function PersonBlock({ person, current, previous, curInfo, prevInfo, search }) {
 }
 
 function FosWeeklyPlan() {
-  const { showNotification, currentUser, isAdmin } = useContext(AuthContext) || {};
+  const { showNotification, currentUser, isAdmin, fosAlternateAccess } = useContext(AuthContext) || {};
   const admin = Boolean(isAdmin && isAdmin());
   const ownName = norm(currentUser?.fullName);
 
@@ -101,6 +100,7 @@ function FosWeeklyPlan() {
   const [modalOpen, setModalOpen] = useState(false);
   const fetchIdRef = useRef(0);
 
+  const fosKey = JSON.stringify(fosAlternateAccess || []);
   // Non-admin: whose plans can be viewed = own name + the Settings list (read fresh).
   useEffect(() => {
     let cancelled = false;
@@ -109,19 +109,9 @@ function FosWeeklyPlan() {
       fetchPlanPeople().then((n) => { if (!cancelled) setAdminPeople(n); }).catch(() => {});
       return undefined;
     }
-    (async () => {
-      let extra = [];
-      try {
-        const { data, error } = await supabase.from("login").select("fos_alternate_access").eq("username", currentUser?.username || "").maybeSingle();
-        if (error) throw error;
-        extra = data?.fos_alternate_access || [];
-      } catch (err) {
-        console.error("Could not load alternate access:", err);
-      }
-      if (!cancelled) setAllowedNames([...new Set([ownName, ...extra.map(norm)].filter(Boolean))]);
-    })();
-    return () => { cancelled = true; };
-  }, [admin, currentUser?.username, ownName]);
+    setAllowedNames([...new Set([ownName, ...JSON.parse(fosKey).map(norm)].filter(Boolean))]);
+    return undefined;
+  }, [admin, fosKey, ownName]);
 
   const previousWeek = previousWeekStart(weekStart);
   const curInfo = useMemo(() => weekInfo(weekStart), [weekStart]);

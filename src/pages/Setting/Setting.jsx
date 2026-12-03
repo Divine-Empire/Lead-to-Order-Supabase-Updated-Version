@@ -1,6 +1,7 @@
 "use client"
 
-import { useState, useEffect, useContext } from "react"
+import { useState, useEffect, useContext, useRef } from "react"
+import { useNavigate } from "react-router-dom"
 import { Shield, User, ShieldAlert, Plus, Pencil, Trash2, CheckSquare, Square, MapPin, RefreshCw, Eye, EyeOff } from "lucide-react"
 import { AuthContext } from "../../App"
 import supabase from "../../utils/supabase"
@@ -31,6 +32,16 @@ function Setting() {
     showNotification = () => {}
   } = authContext
   const { askConfirm, confirmDialog } = useConfirmDialog()
+  const navigate = useNavigate()
+  // The admin RPCs need the admin's username + password on every call. The password is
+  // asked once on entering Settings and kept in memory only (never storage).
+  const credsRef = useRef(null)
+  const [credsReady, setCredsReady] = useState(false)
+  const [pwInput, setPwInput] = useState('')
+  const [pwUsername, setPwUsername] = useState(currentUser?.username || '')
+  const [pwError, setPwError] = useState('')
+  const [pwBusy, setPwBusy] = useState(false)
+  const [showPw, setShowPw] = useState(false)
   const [users, setUsers] = useState([])
   const [isLoading, setIsLoading] = useState(true)
   const [isUpdating, setIsUpdating] = useState(false)
@@ -71,11 +82,89 @@ function Setting() {
   }
 
   useEffect(() => {
-    fetchUsers()
     fetchNotifyData()
     fetchLeadSourceOptions()
     fetchFosNames()
   }, [])
+
+  const isNotAuthorized = (err) => /not authorized/i.test(err?.message || '')
+
+  // Calls an admin RPC with the in-memory credentials; a 'not authorized' answer clears them and re-prompts.
+  const callAdminRpc = async (fn, args = {}) => {
+    const creds = credsRef.current
+    if (!creds) {
+      setCredsReady(false)
+      const err = new Error('Please confirm your password.')
+      err.handled = true
+      throw err
+    }
+    const { data, error } = await supabase.rpc(fn, { p_admin_username: creds.username, p_admin_password: creds.password, ...args })
+    if (error) {
+      if (isNotAuthorized(error)) {
+        credsRef.current = null
+        setCredsReady(false)
+        setPwInput('')
+        setPwError('')
+        showNotification("Please confirm your password again", "error")
+        error.handled = true
+      }
+      throw error
+    }
+    return data
+  }
+
+  const normalizeUsers = (data) => (data || []).map(u => ({
+    ...u,
+    userType: u.role || 'user',
+    fullName: u.full_name || '',
+    restrictedLeadSources: u.restricted_lead_sources || [],
+    fosAlternateAccess: u.fos_alternate_access || [],
+    whatsappNumber: u.profile?.whatsapp_number || '',
+    email: u.profile?.email || '',
+    position: u.profile?.position || '',
+    department: u.profile?.department || '',
+    canLogin: u.can_login !== false,
+    // Admins see every page (no list stored); others come back with their explicit list.
+    pageAccess: u.role === 'admin' ? DEFAULT_USER_PAGES : (Array.isArray(u.pages) ? u.pages : [])
+  }))
+
+  const applyUsers = (data) => {
+    const list = normalizeUsers(data)
+    setUsers(list)
+    const map = new Map()
+    list.forEach(u => {
+      if (Array.isArray(u.events) && u.events.length) map.set(u.id, { events: u.events.map(e => e.event_key) })
+    })
+    setRulesByUser(map)
+  }
+
+  const handleConfirmPassword = async (e) => {
+    e.preventDefault()
+    if (!pwUsername.trim() || !pwInput) {
+      setPwError('Enter your username and password')
+      return
+    }
+    setPwBusy(true)
+    setPwError('')
+    try {
+      const { data, error } = await supabase.rpc('app_lto_list_users', { p_admin_username: pwUsername.trim(), p_admin_password: pwInput })
+      if (error) {
+        if (isNotAuthorized(error)) setPwError('Not authorized: wrong username or password')
+        else setPwError(error.message || 'Could not verify your password')
+        return
+      }
+      credsRef.current = { username: pwUsername.trim(), password: pwInput }
+      applyUsers(data)
+      setIsLoading(false)
+      setPwInput('')
+      setCredsReady(true)
+    } catch (err) {
+      console.error("Error verifying password:", err)
+      setPwError('Could not verify your password')
+    } finally {
+      setPwBusy(false)
+    }
+  }
 
   const fetchFosNames = async () => {
     try {
@@ -89,20 +178,9 @@ function Setting() {
 
   const fetchNotifyData = async () => {
     try {
-      const [{ data: events, error: eErr }, { data: rules, error: rErr }] = await Promise.all([
-        supabase.from('lto_notification_events').select('event_key, label, description, channels').eq('is_active', true).order('label', { ascending: true }),
-        supabase.from('lto_notification_rules').select('login_id, event_key, is_active').eq('target_type', 'user')
-      ])
+      const { data: events, error: eErr } = await supabase.from('lto_notification_events').select('event_key, label, description, channels').eq('is_active', true).order('label', { ascending: true })
       if (eErr) throw eErr
-      if (rErr) throw rErr
       setEventOptions(events || [])
-      const map = new Map()
-      ;(rules || []).filter(r => r.is_active).forEach(r => {
-        const cur = map.get(r.login_id) || { events: [] }
-        cur.events.push(r.event_key)
-        map.set(r.login_id, cur)
-      })
-      setRulesByUser(map)
     } catch (error) {
       console.error("Error fetching notification events:", error)
       showNotification("Failed to fetch notification events", "error")
@@ -126,32 +204,13 @@ function Setting() {
   }
 
   const fetchUsers = async () => {
+    if (!credsRef.current) return
     setIsLoading(true)
     try {
-      const { data, error } = await supabase
-        .from('login')
-        .select('*')
-        .order('username', { ascending: true })
-
-      if (error) throw error
-      const normalizedUsers = (data || []).map(u => ({
-        ...u,
-        userType: u.usertype || u.userType || 'user',
-        fullName: u.full_name || u.fullName || '',
-        restrictedLeadSources: u.restricted_lead_sources || [],
-        fosAlternateAccess: u.fos_alternate_access || [],
-        whatsappNumber: u.whatsapp_number || '',
-        email: u.email || '',
-        position: u.position || '',
-        department: u.department || '',
-        canLogin: u.can_login !== false,
-        // No saved list (account older than page access) = the default non-admin pages.
-        pageAccess: Array.isArray(u.page_access) ? u.page_access : DEFAULT_USER_PAGES
-      }))
-      setUsers(normalizedUsers)
+      applyUsers(await callAdminRpc('app_lto_list_users'))
     } catch (error) {
       console.error("Error fetching users:", error)
-      showNotification("Failed to fetch users", "error")
+      if (!error.handled) showNotification(error.message || "Failed to fetch users", "error")
     } finally {
       setIsLoading(false)
     }
@@ -162,6 +221,7 @@ function Setting() {
       showNotification("You cannot delete your own account", "error")
       return
     }
+    const target = users.find(u => u.username === username)
 
     askConfirm({
       title: "Delete user?",
@@ -170,17 +230,12 @@ function Setting() {
     }, async () => {
       setIsUpdating(true)
       try {
-        const { error } = await supabase
-          .from('login')
-          .delete()
-          .eq('username', username)
-
-        if (error) throw error
+        await callAdminRpc('app_lto_delete_user', { p_login_id: target?.id })
         showNotification(`Deleted user ${username}`, "success")
         await fetchUsers()
       } catch (error) {
         console.error("Error deleting user:", error)
-        showNotification("Failed to delete user", "error")
+        if (!error.handled) showNotification(error.message || "Failed to delete user", "error")
       } finally {
         setIsUpdating(false)
       }
@@ -270,20 +325,6 @@ function Setting() {
     })
   }
 
-  // One rule row per (user, event): remove the events that were unticked, add / refresh the ticked ones.
-  const syncNotifyRules = async (loginId) => {
-    const selected = formData.notifyEvents || []
-    const { error: delErr } = selected.length
-      ? await supabase.from('lto_notification_rules').delete().eq('login_id', loginId).eq('target_type', 'user').not('event_key', 'in', `(${selected.map(k => `"${k}"`).join(',')})`)
-      : await supabase.from('lto_notification_rules').delete().eq('login_id', loginId).eq('target_type', 'user')
-    if (delErr) throw delErr
-    if (!selected.length) return
-    const { error: upErr } = await supabase
-      .from('lto_notification_rules')
-      .upsert(selected.map(event_key => ({ event_key, target_type: 'user', login_id: loginId, channel: eventCategory(eventOptions.find(ev => ev.event_key === event_key)), is_active: true })), { onConflict: 'event_key,login_id' })
-    if (upErr) throw upErr
-  }
-
   const handleFormSubmit = async (e) => {
     e.preventDefault()
     const canLogin = formData.canLogin !== false
@@ -342,64 +383,41 @@ function Setting() {
       return
     }
 
-    // Contact-only entries need no credentials: an internal username and a random
-    // password keep the table's NOT NULL columns filled, and can_login = false blocks sign-in.
-    const contact = {
-      whatsapp_number: whatsapp || null,
-      email: email || null,
-      position: formData.position.trim() || null,
-      department: formData.department.trim() || null,
-      can_login: canLogin
+    // Contact-only entries need no credentials: the DB generates the internal username and a
+    // random password when the username is blank, and can_login = false blocks sign-in.
+    const events = (formData.notifyEvents || []).map(event_key => ({
+      event_key,
+      channel: eventCategory(eventOptions.find(ev => ev.event_key === event_key))
+    }))
+    const pUser = {
+      username: formData.username || '',
+      full_name: fullName,
+      role: formData.userType,
+      can_login: canLogin,
+      profile: {
+        whatsapp_number: whatsapp || null,
+        email: email || null,
+        position: formData.position.trim() || null,
+        department: formData.department.trim() || null
+      },
+      restricted_lead_sources: formData.restrictedLeadSources,
+      fos_alternate_access: formData.userType === 'admin' ? [] : formData.fosAlternateAccess,
+      // Admin sees every page, so no list is stored for them.
+      pages: formData.userType === 'admin' ? [] : formData.pageAccess,
+      events
     }
-    const username = formData.username || `contact.${Date.now()}`
-    const newPassword = formData.password || (canLogin ? '' : crypto.randomUUID())
+    if (formData.password) pUser.password = formData.password
+    if (modalMode === 'edit') pUser.id = users.find(u => u.username === editingUsername)?.id
 
     setIsUpdating(true)
     try {
-      if (modalMode === 'add') {
-        const { data: inserted, error } = await supabase
-          .from('login')
-          .insert([{
-            ...contact,
-            username,
-            password: newPassword,
-            usertype: formData.userType,
-            full_name: fullName,
-            restricted_lead_sources: formData.restrictedLeadSources,
-            fos_alternate_access: formData.userType === 'admin' ? [] : formData.fosAlternateAccess,
-            // Admin sees every page, so no list is stored for them.
-            page_access: formData.userType === 'admin' ? null : formData.pageAccess
-          }]).select('id').single()
-        if (error) throw error
-        await syncNotifyRules(inserted.id)
-        showNotification("User added successfully", "success")
-      } else {
-        const updatePayload = {
-          ...contact,
-          username,
-          usertype: formData.userType,
-          full_name: fullName,
-          restricted_lead_sources: formData.restrictedLeadSources,
-          fos_alternate_access: formData.userType === 'admin' ? [] : formData.fosAlternateAccess,
-          page_access: formData.userType === 'admin' ? null : formData.pageAccess
-        }
-        if (formData.password) {
-          updatePayload.password = formData.password
-        }
-        const { error } = await supabase
-          .from('login')
-          .update(updatePayload)
-          .eq('username', editingUsername)
-        if (error) throw error
-        await syncNotifyRules(users.find(u => u.username === editingUsername)?.id)
-        showNotification("User updated successfully", "success")
-      }
-
+      await callAdminRpc('app_lto_save_user', { p_user: pUser })
+      showNotification(modalMode === 'add' ? "User added successfully" : "User updated successfully", "success")
       setIsModalOpen(false)
-      await Promise.all([fetchUsers(), fetchNotifyData()])
+      await fetchUsers()
     } catch (error) {
       console.error("Error saving user:", error)
-      showNotification(error.message || "Failed to save user", "error")
+      if (!error.handled) showNotification(error.message || "Failed to save user", "error")
     } finally {
       setIsUpdating(false)
     }
@@ -685,6 +703,65 @@ function Setting() {
           </div>
         )}
       </ModalView>
+
+      {/* Confirm-password modal: the admin RPCs need the admin's credentials */}
+      {!credsReady && (
+        <MasterDialog title="Confirm your password" onClose={() => navigate('/')} maxWidth="max-w-sm">
+          <form onSubmit={handleConfirmPassword} className="p-4 space-y-4">
+            <p className="text-sm text-muted-foreground">Enter your password to manage users.</p>
+            <div>
+              <label htmlFor="confirm-username" className="mb-1 block text-sm font-medium text-foreground">Username</label>
+              <input
+                id="confirm-username"
+                type="text"
+                value={pwUsername}
+                onChange={(e) => setPwUsername(e.target.value)}
+                className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
+                autoComplete="username"
+              />
+            </div>
+            <div>
+              <label htmlFor="confirm-password" className="mb-1 block text-sm font-medium text-foreground">Password</label>
+              <div className="relative">
+                <input
+                  id="confirm-password"
+                  type={showPw ? 'text' : 'password'}
+                  value={pwInput}
+                  onChange={(e) => setPwInput(e.target.value)}
+                  className="h-9 w-full rounded-md border border-input bg-card px-3 pr-10 text-sm focus:border-primary focus:outline-none"
+                  autoComplete="current-password"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPw(v => !v)}
+                  className="absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  aria-label={showPw ? 'Hide password' : 'Show password'}
+                >
+                  {showPw ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+                </button>
+              </div>
+            </div>
+            {pwError && <p role="alert" className="text-sm text-destructive">{pwError}</p>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="h-9 px-4 rounded-md border border-input bg-card text-sm font-medium text-foreground transition-colors hover:bg-accent"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={pwBusy}
+                className="h-9 px-4 rounded-md bg-primary text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {pwBusy ? 'Checking...' : 'Continue'}
+              </button>
+            </div>
+          </form>
+        </MasterDialog>
+      )}
 
       {/* Add/Edit User Modal */}
       {isModalOpen && (

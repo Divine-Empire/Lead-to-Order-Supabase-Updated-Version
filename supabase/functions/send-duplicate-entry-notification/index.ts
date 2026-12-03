@@ -1,7 +1,7 @@
 // Edge Function: send-duplicate-entry-notification
 //
 // Notifies the users who have the "duplicate_entry" event (Settings > user >
-// "Send this user messages for"; rules in lto_notification_rules, sent by
+// "Send this user messages for"; rules in user_grants, sent by
 // _shared/notify.ts) when a new duplicate enquiry/lead log is created in lto_duplicate_enquiry_logs.
 //
 // Template body:

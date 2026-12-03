@@ -1,8 +1,12 @@
 // Shared notification dispatcher (WhatsApp via Meta + email via Resend).
 //
-// Reads lto_notification_events / lto_notification_rules (Database/43_notification_rules.sql)
-// and the contact details on public.login (whatsapp_number, email, position), then sends
-// and records every attempt in lto_notification_log.
+// Message content comes from lto_notification_events. Recipients come from public.user_grants:
+// a grant on the app_catalog row (kind 'service', system 'lto', key = event key) is a rule --
+// login_id set = user rule, login_id null + position = position rule; conditions =
+// { channel, match }. Only people with a public.user_access row for the Lead-To-Order system
+// can receive anything, and user_access.whatsapp_enabled = false blocks WhatsApp for them.
+// Contact details come from public.login (whatsapp_number, email, position). Every attempt is
+// recorded in lto_notification_log.
 //
 //   dispatch(db, "quotation_reference_changed", { company_name: "...", ... }, { dedupeKey: "Q-1-01" })
 //
@@ -70,23 +74,44 @@ export async function dispatch(db: Db, eventKey: string, payload: Payload, opts:
   if (!event) return { success: false, error: `Unknown event "${eventKey}"`, attempts: [] as Attempt[] };
   if (!event.is_active) return { success: true, sent: 0, skipped: "event_inactive", attempts: [] as Attempt[] };
 
-  const { data: rules, error: rErr } = await db
-    .from("lto_notification_rules").select("*").eq("event_key", eventKey).eq("is_active", true);
+  // Catalog rows: the LTO system and this event's service row.
+  const { data: sysRow, error: sErr } = await db
+    .from("app_catalog").select("id").eq("kind", "system").eq("key", "lto").maybeSingle();
+  if (sErr) throw sErr;
+  const { data: eventCat, error: cErr } = await db
+    .from("app_catalog").select("id").eq("kind", "service").eq("system", "lto").eq("key", eventKey).maybeSingle();
+  if (cErr) throw cErr;
+  if (!eventCat || !sysRow) return { success: true, sent: 0, skipped: "no_matching_rules", attempts: [] as Attempt[] };
+
+  const { data: grants, error: rErr } = await db
+    .from("user_grants").select("login_id, position, conditions").eq("catalog_id", eventCat.id).eq("allowed", true);
   if (rErr) throw rErr;
 
-  const { data: logins, error: lErr } = await db
-    .from("login").select("id, full_name, position, whatsapp_number, email");
-  if (lErr) throw lErr;
-  const byId = new Map<string, any>((logins ?? []).map((l: any) => [l.id, l]));
+  const { data: access, error: aErr } = await db
+    .from("user_access").select("login_id, whatsapp_enabled").eq("system_id", sysRow.id);
+  if (aErr) throw aErr;
+  const waOn = new Map<string, boolean>((access ?? []).map((a: any) => [a.login_id, a.whatsapp_enabled !== false]));
 
-  // person -> channels, merged across every matching rule
+  const accessIds = [...waOn.keys()];
+  let logins: any[] = [];
+  if (accessIds.length) {
+    const { data, error: lErr } = await db
+      .from("login").select("id, full_name, position, whatsapp_number, email").in("id", accessIds);
+    if (lErr) throw lErr;
+    logins = data ?? [];
+  }
+  const byId = new Map<string, any>(logins.map((l: any) => [l.id, l]));
+
+  // person -> channels, merged across every matching grant
   const wanted = new Map<string, Set<"whatsapp" | "email">>();
-  for (const rule of rules ?? []) {
-    if (!matches(rule.conditions, payload)) continue;
-    const people = rule.target_type === "user"
-      ? [byId.get(rule.login_id)].filter(Boolean)
-      : (logins ?? []).filter((l: any) => norm(l.position) === norm(rule.position));
-    const chans = rule.channel === "both" ? ["whatsapp", "email"] : [rule.channel];
+  for (const g of grants ?? []) {
+    const cond = (g.conditions ?? {}) as { channel?: string; match?: Record<string, unknown> };
+    if (!matches(cond.match ?? {}, payload)) continue;
+    const people = g.login_id
+      ? [byId.get(g.login_id)].filter(Boolean)
+      : g.position ? logins.filter((l: any) => norm(l.position) === norm(g.position)) : [];
+    const channel = cond.channel ?? "whatsapp";
+    const chans = channel === "both" ? ["whatsapp", "email"] : [channel];
     for (const p of people) {
       const set = wanted.get(p.id) ?? new Set();
       for (const c of chans) if ((event.channels ?? []).includes(c)) set.add(c as "whatsapp" | "email");
@@ -158,6 +183,10 @@ export async function dispatch(db: Db, eventKey: string, payload: Payload, opts:
       if (done.has(`${loginId}|${channel}`)) continue;
       const address = opts.testTo ? opts.testTo[channel] ?? null : channel === "whatsapp" ? person.whatsapp_number : person.email;
       const base = { login_id: loginId as string | null, recipient_name: person.full_name as string, channel, address };
+      if (channel === "whatsapp" && waOn.get(loginId) === false) {
+        attempts.push({ ...base, status: "skipped", error: "WhatsApp is switched off for this user" });
+        continue;
+      }
       if (!address) {
         attempts.push({ ...base, status: "skipped", error: channel === "whatsapp" ? "No WhatsApp number on the user" : "No email on the user" });
         continue;

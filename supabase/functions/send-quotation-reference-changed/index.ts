@@ -1,7 +1,7 @@
 // Edge Function: send-quotation-reference-changed
 //
 // Notifies the users who have the "quotation_reference_changed" event (Settings >
-// user > "Send this user messages for"; rules in lto_notification_rules, sent by
+// user > "Send this user messages for"; rules in user_grants, sent by
 // _shared/notify.ts) when a quotation REVISION is saved with a Reference Name different from the
 // previous revision of the same root quotation.
 //
@@ -115,7 +115,7 @@ Deno.serve(async (req) => {
     const effectivePdf = (typeof pdfUrl === "string" && pdfUrl.trim()) ? pdfUrl.trim() : (quotation.pdf_url || "PDF not available");
 
     // Who gets it, on which channel and under which conditions comes from
-    // lto_notification_rules (Settings > user > "Send this user messages for").
+    // user_grants (Settings > user > "Send this user messages for").
     const result = await dispatch(db, "quotation_reference_changed", {
       quotation_no: quotation.quotation_no,
       company_name: effectiveCompany,

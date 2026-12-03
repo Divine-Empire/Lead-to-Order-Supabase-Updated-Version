@@ -1,7 +1,7 @@
 // Edge Function: notify
 //
 // Rule-based WhatsApp / email notifications. Who receives an event, on which channel and
-// under which conditions comes from Master Data (lto_notification_rules); contact details
+// under which conditions comes from Master Data (user_grants); contact details
 // come from the login table. The caller only names the event and gives the values that
 // fill its template -- it cannot choose recipients or free text.
 //

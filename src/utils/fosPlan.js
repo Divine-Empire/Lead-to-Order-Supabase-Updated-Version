@@ -133,13 +133,13 @@ export async function fetchDropdownValues(category) {
 
 // Names an admin can create a plan for: login users + FOS names in the dropdown + people who already have a plan.
 export async function fetchPlanPersonOptions() {
-  const [{ data: logins }, fosNames, people] = await Promise.all([
-    supabase.from("login").select("full_name"),
+  const [{ data: loginNames }, fosNames, people] = await Promise.all([
+    supabase.rpc("app_lto_person_names"),
     fetchDropdownValues("fos_sales_person_name").catch(() => []),
     fetchPlanPeople().catch(() => []),
   ]);
   const seen = new Map();
-  [...(logins || []).map((l) => l.full_name), ...fosNames, ...people].forEach((n) => {
+  [...(loginNames || []), ...fosNames, ...people].forEach((n) => {
     const name = String(n || "").replace(/\s+/g, " ").trim().toUpperCase();
     if (name && !seen.has(name)) seen.set(name, name);
   });
