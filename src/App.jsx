@@ -438,7 +438,7 @@ function App() {
     if (role) localStorage.setItem("userType", role)
     else localStorage.removeItem("userType")
     setAlternateAccess(alt)
-    setRestrictedLeadSources(restricted)
+    setRestrictedLeadSources((prev) => (JSON.stringify(prev) === JSON.stringify(restricted) ? prev : restricted))
     setFosAlternateAccess((prev) => (JSON.stringify(prev) === JSON.stringify(fos) ? prev : fos))
     applyPageAccess(role === "admin" ? null : payload.pages) // admins stay unrestricted
     setCurrentUser((prev) => (prev && prev.loginId === user.loginId && prev.fullName === user.fullName && prev.username === user.username ? prev : { ...(prev || {}), ...user }))
