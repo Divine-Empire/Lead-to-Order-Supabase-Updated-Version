@@ -12,8 +12,7 @@ import SpecialOfferSection from "./special-offer-section";
 import { getCompanyPrefix, getNextQuotationNumber, isValidSalesTypePrefix } from "./quotation-service";
 import { getStateCodeFromName } from "../../utils/gstStateCodes";
 import supabase from "../../utils/supabase";
-import { useItemMaster, loadItemsByName } from "./item-master-service";
-import { findCatalogItem } from "../../utils/itemCatalog";
+import { fetchCommonGroupsByNames } from "../../utils/itemSearch";
 import { buildRowFromName, mergeSeriesSettings } from "./series-utils";
 
 const QuotationForm = ({
@@ -21,8 +20,7 @@ const QuotationForm = ({
   handleInputChange,
   handleItemChange,
   handleSeriesChange,
-  handleSeriesSelectAll,
-  handleApplySheetItem,
+  handleApplyCommonGroup,
   handleAddItem,
   handleNoteChange,
   addNote,
@@ -59,11 +57,6 @@ const QuotationForm = ({
   ]);
   const [preparedByOptions, setPreparedByOptions] = useState([""]);
   const [isItemsLoading, setIsItemsLoading] = useState(false);
-  // Item master (lto_items list; Lite / Ultra details from lto_item_specs)
-  const itemMaster = useItemMaster();
-
-  // Item code from the item master, matched by name.
-  const lookupCode = (name) => findCatalogItem(itemMaster.items, name)?.code || "";
 
   // Lead number states
   const [showLeadNoDropdown, setShowLeadNoDropdown] = useState(false);
@@ -562,10 +555,10 @@ const QuotationForm = ({
       if (key) existingItemsByName.set(key, it);
     });
 
-    // Lite / Ultra details for every item on the lead/enquiry, one request.
-    let fullItems = [];
+    // Lite / UT items (common groups) for every item on the lead/enquiry: two small queries.
+    let groupsByName = new Map();
     try {
-      fullItems = await loadItemsByName(itemMaster.items, autoItems.map((i) => i.name));
+      groupsByName = await fetchCommonGroupsByNames(autoItems.map((i) => i.name));
     } catch (specErr) {
       console.error("Error loading item details:", specErr);
     }
@@ -584,8 +577,8 @@ const QuotationForm = ({
         id: index + 1,
         name: item.name,
         qty: item.qty,
-        code: lookupCode(item.name),
-        sheetItems: fullItems,
+        group: groupsByName.get((item.name || "").toLowerCase().trim()),
+        nob,
       });
       return mergeSeriesSettings(row, existingItemsByName.get((item.name || "").toLowerCase().trim()));
     };
@@ -822,7 +815,7 @@ const QuotationForm = ({
         if (hasOnlyDefaultItems || quotationData.items.length === 0) {
 
           // Clear existing items and add new ones
-          const fullItems = await loadItemsByName(itemMaster.items, autoItems.map((i) => i.name));
+          const groupsByName = await fetchCommonGroupsByNames(autoItems.map((i) => i.name));
           const newItems = autoItems.map((item, index) =>
             item.name === "Freight"
               ? {
@@ -833,8 +826,8 @@ const QuotationForm = ({
                   id: index + 1,
                   name: item.name,
                   qty: item.qty,
-                  code: lookupCode(item.name),
-                  sheetItems: fullItems,
+                  group: groupsByName.get((item.name || "").toLowerCase().trim()),
+                  nob: leadNob,
                 })
           );
 
@@ -901,10 +894,7 @@ const QuotationForm = ({
         quotationData={quotationData}
         handleItemChange={handleItemChange}
         handleSeriesChange={handleSeriesChange}
-        handleSeriesSelectAll={handleSeriesSelectAll}
-        handleApplySheetItem={handleApplySheetItem}
-        itemMaster={itemMaster}
-        lookupCode={lookupCode}
+        handleApplyCommonGroup={handleApplyCommonGroup}
         handleAddItem={handleAddItem}
         handleSpecialDiscountChange={handleSpecialDiscountChangeWrapper}
         specialDiscount={specialDiscount}

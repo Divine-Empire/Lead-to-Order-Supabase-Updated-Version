@@ -7,6 +7,7 @@ import { fetchOpenRecordsForCompany } from "../../utils/openRecordsCheck"
 import { logDuplicateEnquiry } from "../../utils/duplicateLog"
 import useDialogBehavior from "../../components/useDialogBehavior"
 import supabase from "../../utils/supabase"
+import ItemNameInput from "../../components/ItemNameInput";
 import { TABLES, COLUMNS } from "../../constants/dbSchema"
 import { resolveScAndCreForNewCompany } from "../../utils/scAssignment"
 import SearchableDropdown from "../../components/SearchableDropdown"
@@ -27,7 +28,6 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
   const [nobOptions, setNobOptions] = useState([])
   const [salesTypes, setSalesTypes] = useState([])
   const [enquiryApproachOptions, setEnquiryApproachOptions] = useState([])
-  const [productCategories, setProductCategories] = useState([])
   const [companyOptions, setCompanyOptions] = useState([])
   const [companyDetailsMap, setCompanyDetailsMap] = useState({})
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -141,31 +141,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
     const fetchCategory = (category) =>
       supabase.from(TABLES.DROPDOWN).select("value").eq("category", category);
 
-    // Fetch items from public.items table (handling more than 1000 items)
-    const fetchItems = async () => {
-      let allItems = [];
-      let from = 0;
-      const step = 1000;
-      let fetchMore = true;
-
-      while (fetchMore) {
-        const { data, error } = await supabase
-          .from("lto_items")
-          .select("item_name")
-          .range(from, from + step - 1);
-
-        if (error) return { data: null, error };
-        
-        if (data && data.length > 0) {
-          allItems = [...allItems, ...data];
-          from += step;
-          if (data.length < step) fetchMore = false;
-        } else {
-          fetchMore = false;
-        }
-      }
-      return { data: allItems, error: null };
-    };
+    // Items are not pre-loaded: the item field searches the DB as the user types (ItemNameInput).
 
     try {
       const [
@@ -176,7 +152,6 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
         { data: approachData, error: approachError },
         { data: receiversData, error: receiversError },
         { data: assignToData, error: assignToError },
-        { data: itemsData, error: itemsError }
       ] = await Promise.all([
         fetchCategory("lead_source"),
         fetchCategory("state"),
@@ -185,12 +160,11 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
         fetchCategory("enquiry_approach"),
         fetchCategory("lead_receiver_name"),
         fetchCategory("lead_assign_to"),
-        fetchItems()
       ]);
 
       const errors = [
         leadSourcesError, statesError, nobError,
-        salesTypeError, approachError, receiversError, assignToError, itemsError
+        salesTypeError, approachError, receiversError, assignToError,
       ].filter(Boolean);
 
       if (errors.length > 0) {
@@ -198,7 +172,6 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
       }
 
       const toValues = (arr) => (arr || []).map(item => item.value).filter(Boolean);
-      const toItemValues = (arr) => [...new Set((arr || []).map(item => item.item_name).filter(Boolean))].sort();
 
       setLeadSources([...new Set(toValues(leadSourcesData))]);
       setEnquiryStates([...new Set(toValues(statesData))]);
@@ -207,7 +180,6 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
       setEnquiryApproachOptions([...new Set(toValues(approachData))]);
       setReceiverOptions([...new Set(toValues(receiversData))]);
       setAssignToProjectOptions([...new Set(toValues(assignToData))]);
-      setProductCategories(toItemValues(itemsData));
 
     } catch (error) {
       console.error("Error fetching dropdown values:", error);
@@ -1002,19 +974,13 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
                     <label htmlFor={`itemName-${item.id}`} className="block text-sm font-medium text-foreground">
                       Item Name <span className="text-destructive">*</span>
                     </label>
-                    <input
-                      list={`item-options-${item.id}`}
+                    <ItemNameInput
                       id={`itemName-${item.id}`}
                       className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
                       value={item.name}
-                      onChange={(e) => updateItem(item.id, "name", e.target.value)}
+                      onChange={(name) => updateItem(item.id, "name", name)}
                       required
                     />
-                    <datalist id={`item-options-${item.id}`}>
-                      {productCategories.map((category, index) => (
-                        <option key={index} value={category} />
-                      ))}
-                    </datalist>
                   </div>
 
                   <div className="md:col-span-5 space-y-2">

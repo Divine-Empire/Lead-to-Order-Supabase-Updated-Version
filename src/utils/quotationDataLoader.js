@@ -143,6 +143,7 @@ export const loadQuotationDataByNumber = async (quotationNo) => {
           isFreight: false,
           remarks,
           seriesType,
+          seriesGroup: item.series_group ?? null,
         };
       });
     }

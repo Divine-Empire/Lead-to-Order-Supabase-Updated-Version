@@ -1,21 +1,23 @@
-// Item master data access, shared by Master > Items, the item detail page
-// and Series Quotation.
+// Item master data access, shared by Master > Items and the item detail page.
 //
-//   lto_items       -- uuid, item_name, item_code, unit, updated_at, updated_by
-//   lto_item_specs  -- one row per (item_uuid, type); see Database/17_item_specs.sql
+//   lto_item_commons -- one row per common item name: item_category, gst_percent, hsn_code, ...
+//   lto_items        -- one row per item (Basic / Lite / UT): name, code, type, unit, rate,
+//                       reseller_rate, technical_specs, remarks, img, video, common_uuid
+// (Database/48_item_refactor_batch1.sql, 50_item_refactor_batch5.sql)
 //
-// Writes go through two RPCs so each user action is a single round trip:
-//   lto_add_item            (Add Item modal; rejects a duplicate item code)
-//   lto_save_item_details   (detail page Save; item + all spec rows at once)
+// Writes go through RPCs so each user action is a single round trip:
+//   lto_add_item       (Add Item modal; rejects a duplicate item code)
+//   lto_save_item_v2   (detail page Save; the item + its common's category / GST / HSN)
+// Item search for quotations lives in utils/itemSearch.js.
 import supabase from "./supabase";
-import { fetchAllRows } from "./fetchAllRows";
 import { compressImageFile } from "./imageCompression";
 
-export const SPEC_TYPES = {
-  basic: "basic",
-  lite: "lite_series",
-  ultra: "ut_series",
-};
+export const ITEM_TYPES = [
+  { value: "basic", label: "Basic" },
+  { value: "lite_series", label: "Lite" },
+  { value: "ut_series", label: "UT" },
+];
+export const ITEM_TYPE_LABEL = Object.fromEntries(ITEM_TYPES.map((t) => [t.value, t.label]));
 
 export const ITEM_UNITS = ["Nos", "Kg", "Roll", "Rmt", "Ltr", "Bag", "Pair", "Set", "Mtr", "sqmtr", "Box", "Pc"];
 
@@ -46,28 +48,63 @@ export async function addItem({ name, code, unit, updatedBy }) {
   return data; // new item uuid
 }
 
-// Item + all its spec rows in one request. Returns { item, specs: { basic, lite_series, ut_series } }.
-export async function fetchItemWithSpecs(uuid) {
-  const { data, error } = await supabase
-    .from("lto_items")
-    .select("uuid, item_name, item_code, unit, updated_at, updated_by, lto_item_specs(*)")
-    .eq("uuid", uuid)
-    .maybeSingle();
+const ITEM_DETAIL_COLS =
+  "uuid, item_name, item_code, unit, type, rate, reseller_rate, technical_specs, remarks, img, video, updated_at, updated_by, common_uuid, " +
+  "lto_item_commons(uuid, common_item_name, item_category, gst_percent, hsn_code)";
+
+// One item with its common, plus the other items of that common (for links).
+// Returns { item, common, siblings } or null.
+export async function fetchItemDetail(uuid) {
+  const { data, error } = await supabase.from("lto_items").select(ITEM_DETAIL_COLS).eq("uuid", uuid).maybeSingle();
   if (error) throw error;
   if (!data) return null;
-  const specs = {};
-  (data.lto_item_specs || []).forEach((s) => { specs[s.type] = s; });
-  const { lto_item_specs: _ignored, ...item } = data;
-  return { item, specs };
+  const { lto_item_commons: common, ...item } = data;
+  let siblings = [];
+  if (item.common_uuid) {
+    const res = await supabase
+      .from("lto_items")
+      .select("uuid, item_name, item_code, type")
+      .eq("common_uuid", item.common_uuid)
+      .neq("uuid", uuid)
+      .order("item_name");
+    if (res.error) throw res.error;
+    siblings = res.data || [];
+  }
+  return { item, common: common || null, siblings };
 }
 
-export async function saveItemDetails({ uuid, name, code, unit, specs, updatedBy }) {
-  const { error } = await supabase.rpc("lto_save_item_details", {
+// Category dropdown values: lto_dropdown, category 'item_category' (a few dozen
+// rows, Database/52_item_category_dropdown.sql), cached for 10 minutes.
+// Returns [{ value, label }] by name.
+const CATEGORY_TTL_MS = 10 * 60 * 1000;
+let categoryCache = null; // { at, options }
+
+export async function fetchItemCategories({ force = false } = {}) {
+  if (!force && categoryCache && Date.now() - categoryCache.at < CATEGORY_TTL_MS) return categoryCache.options;
+  const { data, error } = await supabase.from("lto_dropdown").select("value").eq("category", "item_category").order("value");
+  if (error) throw error;
+  const options = (data || []).map((r) => ({ value: r.value, label: r.value }));
+  categoryCache = { at: Date.now(), options };
+  return options;
+}
+
+export const clearItemCategoryCache = () => { categoryCache = null; };
+
+export async function saveItemV2({ uuid, item, common, updatedBy }) {
+  const { error } = await supabase.rpc("lto_save_item_v2", {
     p_item_uuid: uuid,
-    p_item_name: name,
-    p_item_code: code,
-    p_unit: unit,
-    p_specs: specs,
+    p_item_name: item.item_name,
+    p_unit: item.unit,
+    p_type: item.type,
+    p_rate: item.rate,
+    p_reseller_rate: item.reseller_rate,
+    p_technical_specs: item.technical_specs,
+    p_remarks: item.remarks,
+    p_img: item.img,
+    p_video: item.video,
+    p_item_category: common.item_category,
+    p_gst_percent: common.gst_percent,
+    p_hsn_code: common.hsn_code,
     p_updated_by: updatedBy || null,
   });
   if (error) throw error;
@@ -105,84 +142,4 @@ export async function removeItemImages(urls) {
   if (paths.length === 0) return;
   const { error } = await supabase.storage.from(ITEM_MEDIA_BUCKET).remove(paths);
   if (error) console.error("Could not remove old item images:", error);
-}
-
-// ---- Series Quotation catalog ---------------------------------------------
-
-const CATALOG_TTL_MS = 10 * 60 * 1000;
-let catalogCache = null; // { at, items }
-let catalogInflight = null;
-const seriesCache = new Map(); // item uuid -> { lite, ultra }
-
-// Light list for the item search: [{ uuid, name, code, unit }].
-export async function fetchItemCatalog({ force = false } = {}) {
-  if (!force && catalogCache && Date.now() - catalogCache.at < CATALOG_TTL_MS) return catalogCache.items;
-  if (catalogInflight) return catalogInflight;
-  catalogInflight = (async () => {
-    const { data, error } = await fetchAllRows(() =>
-      supabase.from("lto_items").select("uuid, item_name, item_code, unit").order("item_name", { ascending: true })
-    );
-    if (error) throw error;
-    const items = (data || []).map((r) => ({
-      uuid: r.uuid,
-      name: (r.item_name || "").trim(),
-      code: r.item_code || "",
-      unit: r.unit || "",
-    })).filter((r) => r.name);
-    if (force) seriesCache.clear();
-    catalogCache = { at: Date.now(), items };
-    return items;
-  })();
-  try {
-    return await catalogInflight;
-  } finally {
-    catalogInflight = null;
-  }
-}
-
-const toSeriesBlock = (row) => ({
-  spec: row?.technical_specs || "",
-  rate: Number(row?.rate) || 0,
-  remarks: row?.remarks || "",
-  image: isHttpUrl(row?.img) ? row.img : "",
-  video: isHttpUrl(row?.video) ? row.video : "",
-});
-
-// Lite / Ultra details for many items in as few requests as possible
-// (cached per item). Returns Map(uuid -> { lite, ultra }).
-export async function fetchSeriesSpecs(uuids) {
-  const wanted = [...new Set((uuids || []).filter(Boolean))];
-  const missing = wanted.filter((u) => !seriesCache.has(u));
-  for (let i = 0; i < missing.length; i += 150) {
-    const chunk = missing.slice(i, i + 150);
-    const { data, error } = await supabase
-      .from("lto_item_specs")
-      .select("item_uuid, type, rate, technical_specs, remarks, img, video")
-      .in("item_uuid", chunk)
-      .in("type", [SPEC_TYPES.lite, SPEC_TYPES.ultra]);
-    if (error) throw error;
-    const byItem = new Map(chunk.map((u) => [u, {}]));
-    (data || []).forEach((r) => { byItem.get(r.item_uuid)[r.type] = r; });
-    byItem.forEach((rows, uuid) => {
-      seriesCache.set(uuid, { lite: toSeriesBlock(rows[SPEC_TYPES.lite]), ultra: toSeriesBlock(rows[SPEC_TYPES.ultra]) });
-    });
-  }
-  return new Map(wanted.map((u) => [u, seriesCache.get(u)]));
-}
-
-const normName = (s) => (s || "").toLowerCase().replace(/\s+/g, " ").trim();
-
-export const findCatalogItem = (catalog, name) => {
-  const key = normName(name);
-  if (!key) return null;
-  return (catalog || []).find((it) => normName(it.name) === key) || null;
-};
-
-// Full items ({ uuid, name, code, unit, lite, ultra }) for the given catalog
-// entries -- one specs request for all of them.
-export async function loadFullItems(entries) {
-  const list = (entries || []).filter(Boolean);
-  if (list.length === 0) return [];
-  const specs = await fetchSeriesSpecs(list.map((e) => e.uuid));
-  return list.map((e) => ({ ...e, ...(specs.get(e.uuid) || { lite: toSeriesBlock(), ultra: toSeriesBlock() }) }));
 }

@@ -7,14 +7,24 @@ import ModalForm from "../../components/ModalForm";
 import supabase from "../../utils/supabase";
 import { AuthContext } from "../../App";
 import useConfirmDialog from "../../components/useConfirmDialog";
-import { ITEM_UNITS, addItem, itemErrorMessage, fetchItemCatalog } from "../../utils/itemCatalog";
+import { ITEM_UNITS, ITEM_TYPE_LABEL, addItem, itemErrorMessage } from "../../utils/itemCatalog";
 import { buildTemplateCsv, downloadCsvText, analyzeImport, applyImport } from "../../utils/itemSpecsCsv";
 
 const EMPTY_FORM = { item_name: "", unit: "Nos" };
-const HEADERS = ["Item Code", { label: "Item Name", className: "!text-left" }, "Actions"];
+const HEADERS = ["Item Code", { label: "Item Name", className: "!text-left" }, "Type", "Rate", "Category", "GST %", "Actions"];
 
-// Master > Items: list + Add Item. Full details (Basic / Lite / UT series)
-// are edited on the item's own page, /master/items/:id (ItemDetails.jsx).
+// The list is fetched 5 pages at a time (5 x page size, e.g. 100 rows) and
+// each block is cached for a short while, so moving between nearby pages or
+// clearing a search does not hit the DB again.
+const PAGES_PER_BLOCK = 5;
+const BLOCK_TTL_MS = 2 * 60 * 1000;
+const blockCache = new Map(); // `${search}|${pageSize}|${block}` -> { at, rows, count }
+
+const money = (v) => (v === null || v === undefined || v === "" ? null : `₹${Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`);
+
+// Master > Items: list + Add Item. Each item (Basic / Lite / UT) is its own
+// row; its details and its common item's Category / GST are edited on the
+// item's own page, /master/items/:id (ItemDetails.jsx).
 function Items() {
   const { showNotification, currentUser } = useContext(AuthContext) || {};
   const { askConfirm, confirmDialog } = useConfirmDialog();
@@ -38,7 +48,7 @@ function Items() {
   const fileInputRef = useRef(null);
   const [isExporting, setIsExporting] = useState(false);
   const [isReading, setIsReading] = useState(false);
-  const [importPlan, setImportPlan] = useState(null); // { fileName, entries, itemUpdates, errors, skipped, unchanged, rowCount }
+  const [importPlan, setImportPlan] = useState(null); // { fileName, changes, newCommons, errors, unchanged, rowCount }
   const [importProgress, setImportProgress] = useState(null); // { done, total } while writing
 
   // Debounce search input so we don't fire a query per keystroke
@@ -48,28 +58,41 @@ function Items() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  // Server-side paginated + filtered fetch (only the current page is loaded).
-  const fetchItems = useCallback(async () => {
+  // Server-side filtered fetch, one block of 5 pages at a time (cached).
+  const fetchItems = useCallback(async ({ force = false } = {}) => {
     fetchIdRef.current += 1;
     const currentFetchId = fetchIdRef.current;
+    const block = Math.floor((currentPage - 1) / PAGES_PER_BLOCK);
+    const blockSize = itemsPerPage * PAGES_PER_BLOCK;
+    const key = `${debouncedSearch.toUpperCase()}|${itemsPerPage}|${block}`;
+    const offsetInBlock = ((currentPage - 1) % PAGES_PER_BLOCK) * itemsPerPage;
+
+    if (force) blockCache.clear();
+    const hit = blockCache.get(key);
+    if (hit && Date.now() - hit.at < BLOCK_TTL_MS) {
+      setItemsData(hit.rows.slice(offsetInBlock, offsetInBlock + itemsPerPage));
+      setTotalResults(hit.count);
+      setIsLoading(false);
+      return;
+    }
+
     setIsLoading(true);
-
     try {
-      const from = (currentPage - 1) * itemsPerPage;
-      const to = from + itemsPerPage - 1;
-
-      let query = supabase.from("lto_items").select("uuid, item_name, item_code", { count: "exact" });
-      if (debouncedSearch) {
-        const term = `%${debouncedSearch}%`;
-        query = query.or(`item_name.ilike.${term},item_code.ilike.${term}`);
-      }
-      query = query.order("item_name", { ascending: true }).range(from, to);
+      const from = block * blockSize;
+      let query = supabase
+        .from("lto_items")
+        .select("uuid, item_name, item_code, type, rate, lto_item_commons(item_category, gst_percent)", { count: "exact" });
+      if (debouncedSearch) query = query.ilike("search_text", `%${debouncedSearch.toUpperCase()}%`);
+      query = query.order("item_name", { ascending: true }).range(from, from + blockSize - 1);
 
       const { data, error, count } = await query;
       if (currentFetchId !== fetchIdRef.current) return; // a newer fetch superseded this one
       if (error) throw error;
 
-      setItemsData(data || []);
+      const rows = data || [];
+      blockCache.set(key, { at: Date.now(), rows, count: count || 0 });
+      if (blockCache.size > 50) blockCache.delete(blockCache.keys().next().value);
+      setItemsData(rows.slice(offsetInBlock, offsetInBlock + itemsPerPage));
       setTotalResults(count || 0);
     } catch (error) {
       console.error("Error fetching items:", error);
@@ -78,6 +101,8 @@ function Items() {
       if (currentFetchId === fetchIdRef.current) setIsLoading(false);
     }
   }, [showNotification, currentPage, itemsPerPage, debouncedSearch]);
+
+  const refreshItems = useCallback(() => fetchItems({ force: true }), [fetchItems]);
 
   useEffect(() => {
     fetchItems();
@@ -107,7 +132,7 @@ function Items() {
       await addItem({ name, code: "", unit: formData.unit, updatedBy: currentUser?.fullName || currentUser?.username });
       showNotification?.("Item added successfully", "success");
       handleCloseModal();
-      await fetchItems();
+      await refreshItems();
     } catch (err) {
       console.error("Error adding item:", err);
       showNotification?.("Failed to add item: " + itemErrorMessage(err), "error");
@@ -121,7 +146,7 @@ function Items() {
     askConfirm(
       {
         title: "Delete item?",
-        message: `Are you sure you want to delete ${item.item_name}? Its Lite / UT series details will be deleted too.`,
+        message: `Are you sure you want to delete ${item.item_name}? Its other Basic / Lite / UT items are not affected.`,
         confirmText: "Delete",
       },
       async () => {
@@ -131,7 +156,7 @@ function Items() {
           if (error) throw error;
           if (!data) throw new Error("This item was already removed.");
           showNotification?.("Item deleted successfully", "success");
-          await fetchItems();
+          await refreshItems();
         } catch (err) {
           console.error("Error deleting item:", err);
           showNotification?.("Failed to delete item: " + (err.message || err), "error");
@@ -139,7 +164,7 @@ function Items() {
         }
       }
     );
-  }, [askConfirm, showNotification, fetchItems]);
+  }, [askConfirm, showNotification, refreshItems]);
 
   const handleExportTemplate = async (kind = "template") => {
     setIsExporting(true);
@@ -147,7 +172,7 @@ function Items() {
       const { csv, count } = await buildTemplateCsv();
       const isExport = kind === "export";
       downloadCsvText(isExport ? `items_export_${new Date().toISOString().slice(0, 10)}.csv` : "item_series_template.csv", csv);
-      showNotification?.(`${isExport ? "Export" : "Template"} downloaded (${count} items)`, "success");
+      showNotification?.(`${isExport ? "Export" : "File"} downloaded (${count} items)`, "success");
     } catch (err) {
       console.error("Template export failed:", err);
       showNotification?.("Could not create the file: " + (err.message || err), "error");
@@ -172,7 +197,7 @@ function Items() {
     }
   };
 
-  const importPlanTotal = importPlan ? importPlan.entries.length + importPlan.itemUpdates.length : 0;
+  const importPlanTotal = importPlan ? importPlan.changes.length : 0;
 
   const closeImport = () => { if (!importProgress) setImportPlan(null); };
 
@@ -186,9 +211,9 @@ function Items() {
         currentUser?.fullName || currentUser?.username,
         (done, total) => setImportProgress({ done, total })
       );
-      fetchItemCatalog({ force: true }).catch(() => {}); // drop cached series details
-      showNotification?.(`Imported: ${importPlan.itemUpdates.length} items and ${importPlan.entries.length} series rows updated`, "success");
+      showNotification?.(`Imported: ${importPlan.changes.length} items updated`, "success");
       setImportPlan(null);
+      await refreshItems();
     } catch (err) {
       console.error("Import failed:", err);
       showNotification?.("Import failed: " + (err.message || err), "error");
@@ -207,6 +232,12 @@ function Items() {
     ) : (
       <span className="text-gray-400 font-normal italic">-</span>
     );
+
+  const typeBadge = (type) => (
+    <span className={`inline-flex rounded px-2 py-0.5 text-xs font-semibold ${type === "basic" ? "bg-gray-100 text-gray-700" : "bg-primary/10 text-primary"}`}>
+      {ITEM_TYPE_LABEL[type] || "Basic"}
+    </span>
+  );
 
   const actionButtons = (item) => (
     <div className="flex items-center justify-center gap-2">
@@ -235,6 +266,10 @@ function Items() {
     <tr key={row.uuid || index}>
       <td className="px-4 py-3 whitespace-nowrap text-sm text-center w-40">{codeBadge(row.item_code)}</td>
       <td className="px-4 py-3 text-sm font-semibold text-gray-900 text-left whitespace-normal break-words">{row.item_name}</td>
+      <td className="px-4 py-3 whitespace-nowrap text-sm text-center">{typeBadge(row.type)}</td>
+      <td className="px-4 py-3 whitespace-nowrap text-sm text-center tabular-nums">{money(row.rate) || <span className="text-gray-400">-</span>}</td>
+      <td className="px-4 py-3 text-sm text-center">{row.lto_item_commons?.item_category || <span className="text-gray-400">-</span>}</td>
+      <td className="px-4 py-3 whitespace-nowrap text-sm text-center tabular-nums">{row.lto_item_commons?.gst_percent ?? 18}%</td>
       <td className="px-4 py-3 whitespace-nowrap text-sm text-center w-32">{actionButtons(row)}</td>
     </tr>
   );
@@ -244,6 +279,12 @@ function Items() {
       <div className="flex flex-col gap-1">
         <span className="font-semibold text-gray-800 break-words">{item.item_name}</span>
         <span>{codeBadge(item.item_code)}</span>
+        <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {typeBadge(item.type)}
+          <span>Rate: {money(item.rate) || "-"}</span>
+          <span>GST: {item.lto_item_commons?.gst_percent ?? 18}%</span>
+          {item.lto_item_commons?.item_category && <span>{item.lto_item_commons.item_category}</span>}
+        </span>
       </div>
       <div className="flex justify-end gap-2 mt-2 pt-2 border-t">{actionButtons(item)}</div>
     </div>
@@ -276,7 +317,7 @@ function Items() {
 
           <button
             type="button"
-            onClick={fetchItems}
+            onClick={refreshItems}
             className="flex h-9 w-9 items-center justify-center rounded-md border border-input bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             aria-label="Refresh items"
             title="Refresh Items"
@@ -300,7 +341,7 @@ function Items() {
             onClick={() => fileInputRef.current?.click()}
             disabled={isReading}
             className="inline-flex h-9 items-center gap-2 rounded-md border border-input bg-card px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-60"
-            title="Import a filled template CSV"
+            title="Import an edited export file"
           >
             {isReading ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Upload size={16} aria-hidden="true" />}
             Import
@@ -327,7 +368,7 @@ function Items() {
           data={itemsData}
           renderRow={renderRow}
           renderCard={renderCard}
-          minWidth="min-w-0"
+          minWidth="min-w-[760px]"
           currentPage={currentPage}
           totalPages={Math.ceil(totalResults / itemsPerPage) || 1}
           itemsPerPage={itemsPerPage}
@@ -387,26 +428,34 @@ function Items() {
           <div className="space-y-3 text-sm">
             <p className="text-muted-foreground break-all">{importPlan.fileName}</p>
             <ul className="grid grid-cols-2 gap-2">
-              <li className="rounded-md border bg-card px-3 py-2"><span className="block text-lg font-semibold">{importPlan.entries.filter((x) => x.isNew).length}</span>new series rows</li>
-              <li className="rounded-md border bg-card px-3 py-2"><span className="block text-lg font-semibold">{importPlan.entries.filter((x) => !x.isNew).length}</span>series rows updated</li>
-              <li className="rounded-md border bg-card px-3 py-2"><span className="block text-lg font-semibold">{importPlan.itemUpdates.length}</span>items renamed / unit changed</li>
-              <li className="rounded-md border bg-card px-3 py-2"><span className="block text-lg font-semibold">{importPlan.unchanged + importPlan.skipped}</span>already up to date or blank</li>
+              <li className="rounded-md border bg-card px-3 py-2"><span className="block text-lg font-semibold">{importPlan.changes.length}</span>items to update</li>
+              <li className="rounded-md border bg-card px-3 py-2"><span className="block text-lg font-semibold">{importPlan.newCommons.length}</span>new common items</li>
+              <li className="rounded-md border bg-card px-3 py-2"><span className="block text-lg font-semibold">{importPlan.unchanged}</span>already up to date</li>
               <li className={`rounded-md border px-3 py-2 ${importPlan.errors.length ? "border-destructive/40 bg-destructive/5 text-destructive" : "bg-card"}`}><span className="block text-lg font-semibold">{importPlan.errors.length}</span>rows with problems (not imported)</li>
             </ul>
             <p className="text-muted-foreground">
-              Rows are matched by Item Code. Only values that differ from the database are written; for a series that already has details, blank cells clear them. Images are never changed by an import.
+              Rows are matched by Item Code. Only values that differ from the database are written; a blank cell clears that value (blank Common Name or GST % keeps the current one). Category and GST % belong to the common item, so they change for its sibling items too. Images are never changed by an import.
             </p>
-            {importPlan.itemUpdates.length > 0 && (
+            {importPlan.changes.length > 0 && (
               <div>
-                <p className="mb-1 font-medium text-foreground">Item changes</p>
+                <p className="mb-1 font-medium text-foreground">Changes</p>
                 <ul className="max-h-40 space-y-1 overflow-y-auto rounded-md border bg-card p-2 text-xs">
-                  {importPlan.itemUpdates.slice(0, 100).map((c) => (
+                  {importPlan.changes.slice(0, 100).map((c) => (
                     <li key={c.uuid}>
-                      {c.renamed ? <>{c.oldName} &rarr; <strong>{c.item_name}</strong></> : c.oldName}
-                      {c.unitChanged && <span className="text-muted-foreground"> (Unit: {c.oldUnit || "none"} &rarr; {c.unit || "none"})</span>}
+                      {c.what.includes("name") ? <>{c.oldName} &rarr; <strong>{c.item_name}</strong></> : c.oldName}
+                      <span className="text-muted-foreground"> ({c.what.join(", ")})</span>
                     </li>
                   ))}
-                  {importPlan.itemUpdates.length > 100 && <li className="text-muted-foreground">...and {importPlan.itemUpdates.length - 100} more</li>}
+                  {importPlan.changes.length > 100 && <li className="text-muted-foreground">...and {importPlan.changes.length - 100} more</li>}
+                </ul>
+              </div>
+            )}
+            {importPlan.newCommons.length > 0 && (
+              <div>
+                <p className="mb-1 font-medium text-foreground">New common items</p>
+                <ul className="max-h-32 space-y-1 overflow-y-auto rounded-md border bg-card p-2 text-xs">
+                  {importPlan.newCommons.slice(0, 100).map((n) => <li key={n}>{n}</li>)}
+                  {importPlan.newCommons.length > 100 && <li className="text-muted-foreground">...and {importPlan.newCommons.length - 100} more</li>}
                 </ul>
               </div>
             )}

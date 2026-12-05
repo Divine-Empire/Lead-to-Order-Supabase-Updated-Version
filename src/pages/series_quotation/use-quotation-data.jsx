@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { newSeriesItem, updateSeriesField, updateItemQty, isSimpleItem, applySheetItemToRow } from "./series-utils";
+import { newSeriesItem, updateSeriesField, updateItemQty, isSimpleItem, applyCommonGroupToRow } from "./series-utils";
 
 const roundToTwo = (value) => Number(Number(value || 0).toFixed(2));
 
@@ -348,27 +348,12 @@ export const useQuotationData = (initialSpecialDiscount = 0) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [specialDiscount]);
 
-  // Select/clear the same series on every normal item (header checkbox).
-  const handleSeriesSelectAll = useCallback((seriesKey, selected) => {
+  // Fill a row from an item's common group (Lite / UT items, see series-utils.js).
+  const handleApplyCommonGroup = useCallback((id, group, options) => {
     setQuotationData((prev) =>
       withRecalculatedTotals(
         prev,
-        prev.items.map((item) =>
-          item.isFreight || item.name === "Freight" || (item.name || "").trim().toUpperCase() === "PACKAGING AND FORWARDING"
-            ? item
-            : updateSeriesField(item, seriesKey, "selected", selected)
-        )
-      )
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [specialDiscount]);
-
-  // Fill a row from an item master item.
-  const handleApplySheetItem = useCallback((id, sheetItem, options) => {
-    setQuotationData((prev) =>
-      withRecalculatedTotals(
-        prev,
-        prev.items.map((item) => (item.id === id ? applySheetItemToRow(item, sheetItem, options) : item))
+        prev.items.map((item) => (item.id === id ? applyCommonGroupToRow(item, group, options) : item))
       )
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -515,8 +500,7 @@ export const useQuotationData = (initialSpecialDiscount = 0) => {
     handleInputChange,
     handleItemChange,
     handleSeriesChange,
-    handleSeriesSelectAll,
-    handleApplySheetItem,
+    handleApplyCommonGroup,
     handleFlatDiscountChange,
     handleSpecialDiscountChange,
     specialDiscount,

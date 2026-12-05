@@ -4,6 +4,7 @@ import { useState, useContext, useEffect } from "react"
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom"
 import { AuthContext } from "../../App"
 import supabase from "../../utils/supabase"
+import ItemNameInput from "../../components/ItemNameInput";
 import SearchableDropdown from "../../components/SearchableDropdown"
 import { toDbPersons } from "../../utils/assignToPerson"
 
@@ -59,7 +60,6 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
   // New state for dropdown options
   const [enquiryStates, setEnquiryStates] = useState([])
   const [salesTypes, setSalesTypes] = useState([])
-  const [productCategories, setProductCategories] = useState([])
   const [nobOptions, setNobOptions] = useState([])
   const [enquiryApproachOptions, setEnquiryApproachOptions] = useState([])
   const [leadSources, setLeadSources] = useState([])
@@ -74,37 +74,12 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
     const fetchCategory = (category) =>
       supabase.from('lto_dropdown').select('value').eq('category', category);
 
-    // Fetch items from public.items table (handling more than 1000 items)
-    const fetchItems = async () => {
-      let allItems = [];
-      let from = 0;
-      const step = 1000;
-      let fetchMore = true;
-
-      while (fetchMore) {
-        const { data, error } = await supabase
-          .from("lto_items")
-          .select("item_name")
-          .range(from, from + step - 1);
-
-        if (error) return { data: null, error };
-
-        if (data && data.length > 0) {
-          allItems = [...allItems, ...data];
-          from += step;
-          if (data.length < step) fetchMore = false;
-        } else {
-          fetchMore = false;
-        }
-      }
-      return { data: allItems, error: null };
-    };
+    // Items are not pre-loaded: the item field searches the DB as the user types (ItemNameInput).
 
     try {
       const [
         { data: statesData },
         { data: salesTypesData },
-        { data: itemsData },
         { data: nobData },
         { data: approachData },
         { data: feedbackData },
@@ -114,7 +89,6 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
       ] = await Promise.all([
         fetchCategory('state'),
         fetchCategory('sales_type'),
-        fetchItems(),
         fetchCategory('nob'),
         fetchCategory('enquiry_approach'),
         fetchCategory('what_did_customer_say'),
@@ -124,11 +98,9 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
       ]);
 
       const toValues = (arr) => [...new Set((arr || []).map(i => i.value).filter(Boolean))].sort();
-      const toItemValues = (arr) => [...new Set((arr || []).map(i => i.item_name).filter(Boolean))].sort();
 
       setEnquiryStates(toValues(statesData))
       setSalesTypes(toValues(salesTypesData))
-      setProductCategories(toItemValues(itemsData))
       setNobOptions(toValues(nobData))
       const approachValues = toValues(approachData).length > 0 ? toValues(approachData) : ['INCOMING', 'OUTGOING'];
       setEnquiryApproachOptions(approachValues)
@@ -143,7 +115,6 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
       console.error('Error fetching dropdown values:', error)
       setEnquiryStates(['Maharashtra', 'Gujarat', 'Karnataka', 'Tamil Nadu', 'Delhi'])
       setSalesTypes(['NBD', 'CRR', 'NBD_CRR'])
-      setProductCategories(['Product 1', 'Product 2', 'Product 3'])
       setNobOptions(['NOB 1', 'NOB 2', 'NOB 3'])
       setEnquiryApproachOptions(['INCOMING', 'OUTGOING'])
       setCustomerFeedbackOptions(['Feedback 1', 'Feedback 2', 'Feedback 3'])
@@ -1020,20 +991,14 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
                           <span className="text-destructive">*</span>
                         </label>
                         <div>
-                          <input
-                            list={`item-options-${item.id}`}
+                          <ItemNameInput
                             id={`itemName-${item.id}`}
                             className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
                             value={item.name}
-                            onChange={(e) => updateItem(item.id, "name", e.target.value)}
+                            onChange={(name) => updateItem(item.id, "name", name)}
                             required
-                            placeholder="Select or type item name"
+                            placeholder="Search or type item name"
                           />
-                          <datalist id={`item-options-${item.id}`}>
-                            {productCategories.map((category, idx) => (
-                              <option key={idx} value={category} />
-                            ))}
-                          </datalist>
                         </div>
                       </div>
 

@@ -16,6 +16,7 @@ import maniquipLogo1 from "../../assests/maniquip-logo-screenshot.png";
 import { getPdfGeneratedBy } from "../../utils/pdfGeneratedBy";
 import { putFreightLast } from "../../utils/quotationItemsOrder";
 import { SERIES, getSeries, isSimpleItem, computeSeriesSummary, summaryRows } from "./series-utils";
+import { resolvePdfColumns } from "./pdf-columns";
 import { prepareImages, isHttpUrl } from "./image-service";
 
 // Register custom Google Font that contains the Indian Rupee symbol (₹) using stable CDNJS assets
@@ -527,15 +528,14 @@ const styles = StyleSheet.create({
   },
 });
 
-// Relative widths of the two-series table columns; hidden columns drop out and
-// the rest are scaled to fill 100%. The customer's "chosen" tick is a form-only
-// aid and is NOT printed.
+// Relative widths of the printed columns (picked in PdfColumnPicker, at most 10 --
+// see pdf-columns.js); the rest are scaled to fill 100%.
 const COL_WEIGHT = {
-  sno: 3.6, code: 9.5, name: 12, gst: 4, qty: 3.8, units: 4.4,
+  sno: 3.6, item: 15, gst: 4.5, qty: 4.2, units: 4.8,
   spec: 13, rate: 10.5, disc: 4.5, flat: 6, amount: 12, remarks: 10, image: 7.5, video: 7.5,
 };
 const COL_LABEL = {
-  sno: "S No.", code: "Code", name: "Item Name", gst: "GST %", qty: "Qty", units: "Units",
+  sno: "S No.", item: "Item / Code", gst: "GST %", qty: "Qty", units: "Units",
   spec: "Technical Spec", rate: "Rate", disc: "Disc %", flat: "Flat Disc", amount: "Amount",
   remarks: "Remarks", image: "Image", video: "Video",
 };
@@ -586,34 +586,21 @@ const QuotationPDFDocument = ({
   const normalItems = items.filter((i) => !isSimpleItem(i));
   const simpleItems = items.filter(isSimpleItem);
 
-  const leadCols = [
-    "sno",
-    !hiddenColumns?.hideCode && "code",
-    !hiddenColumns?.hideProductName && "name",
-    !hiddenColumns?.hideGST && "gst",
-    !hiddenColumns?.hideQty && "qty",
-    !hiddenColumns?.hideUnits && "units",
-  ].filter(Boolean);
-  const bandCols = [
-    !hiddenColumns?.hideDescription && "spec",
-    !hiddenColumns?.hideRate && "rate",
-    !hiddenColumns?.hideDisc && "disc",
-    !hiddenColumns?.hideFlatDisc && "flat",
-    !hiddenColumns?.hideAmount && "amount",
-    !hiddenColumns?.hideRemarks && "remarks",
-    !hiddenColumns?.hideImage && "image",
-    !hiddenColumns?.hideVideo && "video",
-  ].filter(Boolean);
+  // S No. | Lite Plus columns | Ultra Tough columns | GST % / Qty / Units
+  const leadCols = ["sno"];
+  const { bandCols, tailCols } = resolvePdfColumns(hiddenColumns);
   const allCols = [
     ...leadCols.map((c) => ({ id: c, col: c })),
     ...SERIES.flatMap(({ key }) => bandCols.map((c) => ({ id: `${key}_${c}`, col: c, series: key }))),
+    ...tailCols.map((c, i) => ({ id: c, col: c, tailStart: i === 0 })),
   ];
   const totalWeight = allCols.reduce((sum, c) => sum + COL_WEIGHT[c.col], 0);
   const pct = (weight) => `${((weight / totalWeight) * 100).toFixed(4)}%`;
   const colWidth = (c) => pct(COL_WEIGHT[c.col]);
   const leadWeight = leadCols.reduce((sum, c) => sum + COL_WEIGHT[c], 0);
   const bandWeight = bandCols.reduce((sum, c) => sum + COL_WEIGHT[c], 0);
-  const dynamicFontSize = allCols.length > 20 ? 7 : 7.5;
+  const tailWeight = tailCols.reduce((sum, c) => sum + COL_WEIGHT[c], 0);
+  const dynamicFontSize = 7.5;
   // Text that has no space to wrap at (codes, long words) would run into the
   // next column, so it is hard-wrapped to what fits the column: usable page
   // width x column share, less padding, over an average (uppercase-safe) glyph width.
@@ -649,7 +636,9 @@ const QuotationPDFDocument = ({
 
   const seriesCellText = (item, key, col) => {
     const sr = getSeries(item, key);
-    if (!(Number(sr.rate) > 0)) return "—"; // series not offered for this item
+    const offered = Number(sr.rate) > 0 || Boolean(sr.name);
+    if (!offered) return "—"; // series not offered for this item
+    if (col === "item") return sr.name ? `${fit(sr.name, "item")}\n${sr.code || "No code"}` : fit(item.name || "—", "item");
     if (col === "rate") return `₹${formatCurrency(sr.rate)}`;
     if (col === "disc") return `${sr.discount || 0}%`;
     if (col === "flat") return `₹${formatCurrency(sr.flatDiscount)}`;
@@ -657,6 +646,7 @@ const QuotationPDFDocument = ({
     return "";
   };
   const simpleCellText = (item, col) => {
+    if (col === "item") return fit(item.name || " ", "item");
     if (col === "spec") return item.description || " ";
     if (col === "rate") return `₹${formatCurrency(item.rate)}`;
     if (col === "disc") return `${item.discount || 0}%`;
@@ -666,15 +656,14 @@ const QuotationPDFDocument = ({
   };
   const leadCellText = (item, col, rowNo) => {
     if (col === "sno") return String(rowNo);
-    if (col === "code") return fit(item.code || " ", "code");
-    if (col === "name") return fit(item.name || " ", "name");
     if (col === "gst") return `${item.gst || 0}%`;
     if (col === "qty") return String(Number(item.qty) || 0);
     if (col === "units") return item.units || "Nos";
     return "";
   };
-  // First column of a band gets a heavier left rule so the two series read as blocks.
-  const bandStart = (c) => c.series && c.col === bandCols[0];
+  // First column of a band (and of GST / Qty / Units) gets a heavier left rule so the blocks read apart.
+  const bandStart = (c) => (c.series && c.col === bandCols[0]) || c.tailStart;
+  const tailRule = { borderLeftWidth: 1.5, borderLeftColor: "#9ca3af", borderLeftStyle: "solid" };
 
   return (
     <Document>
@@ -773,7 +762,7 @@ const QuotationPDFDocument = ({
             {/* Series banner */}
             <View style={[styles.tableRow, { backgroundColor: "#f8f9fa" }]} wrap={false}>
               <View style={[styles.tableCell, { width: pct(leadWeight), justifyContent: "center" }]}>
-                <Text style={[styles.tableCellHeaderText, { fontSize: dynamicFontSize }]}>Item Details</Text>
+                <Text style={[styles.tableCellHeaderText, { fontSize: dynamicFontSize }]}> </Text>
               </View>
               {SERIES.map(({ key, title, note, warranty }, i) => (
                 <View
@@ -788,7 +777,7 @@ const QuotationPDFDocument = ({
                       borderLeftColor: "#9ca3af",
                       borderLeftStyle: "solid",
                     },
-                    i === SERIES.length - 1 ? { borderRightWidth: 0 } : {},
+                    i === SERIES.length - 1 && tailCols.length === 0 ? { borderRightWidth: 0 } : {},
                   ]}
                 >
                   <Text style={[styles.tableCellHeaderText, { fontSize: dynamicFontSize + 1.5, color: BAND_COLOR[key].text, textAlign: "center" }]}>
@@ -799,6 +788,9 @@ const QuotationPDFDocument = ({
                   </Text>
                 </View>
               ))}
+              {tailCols.length > 0 && (
+                <View style={[styles.tableCell, { width: pct(tailWeight), borderRightWidth: 0 }, tailRule]} />
+              )}
             </View>
 
             {/* Column labels */}
@@ -908,9 +900,22 @@ const QuotationPDFDocument = ({
                     <Text style={[styles.tableCellText, { fontSize: dynamicFontSize }]}>{simpleCellText(item, col)}</Text>
                   </View>
                 ))}
-                <View style={[styles.tableCell, { width: pct(bandWeight), borderRightWidth: 0, borderLeftWidth: 1.5, borderLeftColor: "#6b7280", borderLeftStyle: "solid" }]}>
+                <View style={[styles.tableCell, { width: pct(bandWeight), borderRightWidth: tailCols.length ? 1 : 0, borderLeftWidth: 1.5, borderLeftColor: "#6b7280", borderLeftStyle: "solid" }]}>
                   <Text style={[styles.tableCellText, { fontSize: dynamicFontSize, fontStyle: "italic" }]}>Charged once, on the whole quotation</Text>
                 </View>
+                {tailCols.map((col, idx) => (
+                  <View
+                    key={col}
+                    style={[
+                      styles.tableCell,
+                      { width: pct(COL_WEIGHT[col]) },
+                      idx === 0 ? { borderLeftWidth: 1.5, borderLeftColor: "#6b7280", borderLeftStyle: "solid" } : {},
+                      idx === tailCols.length - 1 ? { borderRightWidth: 0 } : {},
+                    ]}
+                  >
+                    <Text style={[styles.tableCellText, { fontSize: dynamicFontSize }]}>{leadCellText(item, col, 0)}</Text>
+                  </View>
+                ))}
               </View>
             ))}
 
@@ -926,9 +931,7 @@ const QuotationPDFDocument = ({
             {footerIds.length > 0 && bandCols.length > 0 && (
               <View style={{ flexDirection: "row", borderTopWidth: 2, borderTopColor: "#cccccc", borderTopStyle: "solid" }} wrap={false}>
                 <View style={[styles.tableCell, { width: pct(leadWeight), justifyContent: "center", backgroundColor: "#f8f9fa" }]}>
-                  <Text style={[styles.tableCellText, { fontSize: dynamicFontSize - 0.5, fontStyle: "italic", color: "#4b5563" }]}>
-                    All items compared in each series: amount, tax and grand total
-                  </Text>
+                  <Text style={[styles.tableCellText, { fontSize: dynamicFontSize - 0.5, fontStyle: "italic", color: "#4b5563" }]}> </Text>
                 </View>
                 {SERIES.map(({ key }, si) => (
                   <View
@@ -953,7 +956,7 @@ const QuotationPDFDocument = ({
                         backgroundColor: isGrand ? BAND_COLOR[key].head : "#ffffff",
                       };
                       const textStyle = [isGrand ? styles.tableCellHeaderText : styles.tableCellText, { fontSize: dynamicFontSize }];
-                      const lastSeries = si === SERIES.length - 1;
+                      const lastSeries = si === SERIES.length - 1 && tailCols.length === 0;
                       if (valueIdx < 1) {
                         return (
                           <View key={id} style={rowStyle}>
@@ -979,6 +982,9 @@ const QuotationPDFDocument = ({
                     })}
                   </View>
                 ))}
+                {tailCols.length > 0 && (
+                  <View style={[styles.tableCell, { width: pct(tailWeight), borderRightWidth: 0, backgroundColor: "#f8f9fa" }, tailRule]} />
+                )}
               </View>
             )}
           </View>
@@ -1205,7 +1211,7 @@ export const generatePDFFromData = async (
 
     // Photos are shrunk in the browser first (see image-service.js); a link
     // that can't be read just prints as a "View Image" link instead.
-    const photoLinks = hiddenColumns?.hideImage
+    const photoLinks = !resolvePdfColumns(hiddenColumns).bandCols.includes("image")
       ? []
       : (quotationData.items || []).flatMap((item) =>
           isSimpleItem(item) ? [] : SERIES.map(({ key }) => getSeries(item, key).image)

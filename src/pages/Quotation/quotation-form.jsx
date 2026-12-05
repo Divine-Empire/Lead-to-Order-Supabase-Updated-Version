@@ -12,6 +12,7 @@ import SpecialOfferSection from "./special-offer-section";
 import { getCompanyPrefix, getNextQuotationNumber, isValidSalesTypePrefix, syncClientMasterSalesType } from "./quotation-service";
 import { getStateCodeFromName } from "../../utils/gstStateCodes";
 import supabase from "../../utils/supabase";
+import { fetchItemsByNames, rateForNob } from "../../utils/itemSearch";
 
 const QuotationForm = ({
   quotationData,
@@ -52,9 +53,6 @@ const QuotationForm = ({
     "Select Reference",
   ]);
   const [preparedByOptions, setPreparedByOptions] = useState([""]);
-  const [productCodes, setProductCodes] = useState([]);
-  const [productNames, setProductNames] = useState([]);
-  const [productData, setProductData] = useState({});
   const [isItemsLoading, setIsItemsLoading] = useState(false);
 
   // Lead number states
@@ -119,49 +117,8 @@ const QuotationForm = ({
         console.error("Client master fetch exception:", err);
       }
 
-      // ── 3. Fetch items + their 'basic' spec row (rate / reseller rate /
-      //       technical specs) in chunks -- see Database/17_item_specs.sql ──
-      let itemsData = [];
-      try {
-        let from = 0;
-        const step = 500;
-        let fetchMore = true;
-
-        while (fetchMore) {
-          const res = await supabase
-            .from("lto_items")
-            .select("item_code, item_name, lto_item_specs(rate, reseller_rate, technical_specs)")
-            .eq("lto_item_specs.type", "basic")
-            .range(from, from + step - 1);
-
-          if (res.error) {
-            console.error("Error fetching items chunk:", res.error);
-            break;
-          }
-
-          if (res.data && res.data.length > 0) {
-            itemsData = [
-              ...itemsData,
-              ...res.data.map(({ lto_item_specs: specs, ...row }) => {
-                const basic = (specs && specs[0]) || {};
-                return {
-                  ...row,
-                  description: basic.technical_specs || "",
-                  rate: basic.rate,
-                  reseller_rate: basic.reseller_rate,
-                  warranty: "",
-                };
-              }),
-            ];
-            from += step;
-            if (res.data.length < step) fetchMore = false;
-          } else {
-            fetchMore = false;
-          }
-        }
-      } catch (err) {
-        console.error("Items fetch exception:", err);
-      }
+      // ── 3. Items are no longer pre-loaded: the items table searches the DB
+      //       (lto_search_items, limit 50) as the user types -- see ItemSearchMenu.
 
       // ── 4. Fetch prepared_by from dropdown table ──────────────────────────────
       let preparedByData = [];
@@ -267,40 +224,11 @@ const QuotationForm = ({
         });
       }
 
-      // ── Build product codes/names from items table ──────────────────────────
-      const codes = ["Select Code"];
-      const names = ["Select Product"];
-      const productDataMap = {};
-
-      if (itemsData && itemsData.length > 0) {
-        itemsData.forEach((row) => {
-          const code = row.item_code;
-          const name = row.item_name;
-          const description = row.description || "";
-          const rate = parseFloat(row.rate) || 0;
-          const reseller_rate = parseFloat(row.reseller_rate) || 0;
-          const warranty = row.warranty || "";
-
-          if (code && !codes.includes(code)) codes.push(code);
-          if (name && !names.includes(name)) names.push(name);
-
-          if (code) {
-            productDataMap[code] = { name, description, rate, reseller_rate, warranty };
-          }
-          if (name) {
-            productDataMap[name] = { code, description, rate, reseller_rate, warranty };
-          }
-        });
-      }
-
       // ── Apply all state updates ─────────────────────────────────────────────
       setStateOptions(stateOptionsData);
       setCompanyOptions(companyOptionsData);
       setReferenceOptions(referenceOptionsData);
       setPreparedByOptions(preparedByOptionsData);
-      setProductCodes(codes);
-      setProductNames(names);
-      setProductData(productDataMap);
 
       setDropdownData({
         states: stateDetailsMap,
@@ -627,29 +555,29 @@ const QuotationForm = ({
       if (key) existingItemsByName.set(key, it);
     });
 
+    // Item details for just these names (one small query, not the whole catalog)
+    let itemInfoByName = new Map();
+    try {
+      itemInfoByName = await fetchItemsByNames(autoItems.map((it) => it.name));
+    } catch (lookupErr) {
+      console.error("Error looking up lead/enquiry items:", lookupErr);
+    }
+
     // Helper: map a raw item {name, qty} to a full quotation row with product lookup
     const mapItemToQuotationRow = (item, index, nobVal) => {
-      let productInfo = null;
+      const productInfo = itemInfoByName.get((item.name || "").toLowerCase().trim()) || null;
       let productCode = "";
       let productDescription = "";
       let productRate = 0;
-
-      if (productData[item.name]) {
-        productInfo = productData[item.name];
-      } else {
-        const matchingKey = Object.keys(productData).find(
-          (key) => key.toLowerCase().trim() === item.name.toLowerCase().trim()
-        );
-        if (matchingKey) productInfo = productData[matchingKey];
-      }
+      let productGst = item.name === "Freight" ? 0 : 18;
+      let productUnit = "Nos";
 
       if (productInfo) {
-        productCode = productInfo.code || "";
-        const desc = productInfo.description || "";
-        const warr = productInfo.warranty || "";
-        productDescription = item.name === "Freight" ? "" : (desc + (warr ? (desc ? " " : "") + warr : "")).trim();
-        const isReseller = (nobVal || "").toString().toUpperCase() === "RESELLER";
-        productRate = isReseller ? (productInfo.reseller_rate || productInfo.rate || 0) : (productInfo.rate || 0);
+        productCode = productInfo.item_code || "";
+        productDescription = item.name === "Freight" ? "" : (productInfo.technical_specs || "").trim();
+        productRate = rateForNob(productInfo, nobVal);
+        if (item.name !== "Freight") productGst = productInfo.gst_percent ?? 18;
+        if (productInfo.unit) productUnit = productInfo.unit;
       }
 
       const existing = existingItemsByName.get((item.name || "").toLowerCase().trim());
@@ -661,9 +589,9 @@ const QuotationForm = ({
         code: productCode,
         name: item.name,
         description: productDescription,
-        gst: item.name === "Freight" ? 0 : 18,
+        gst: productGst,
         qty: item.qty,
-        units: "Nos",
+        units: productUnit,
         rate: productRate,
         discount,
         flatDiscount,
@@ -904,13 +832,13 @@ const QuotationForm = ({
 
         if (hasOnlyDefaultItems || quotationData.items.length === 0) {
 
-          // Clear existing items and add new ones
+          // Clear existing items and add new ones (details for just these names)
+          const infoByName = await fetchItemsByNames(autoItems.map((it) => it.name));
           const newItems = autoItems.map((item, index) => {
-            // Look up the product code from productData
-            const productInfo = productData[item.name];
-            const productCode = productInfo ? productInfo.code : "";
-            const productDescription = (item.name === "Freight" || !productInfo) ? "" : (productInfo.description || "");
-            const productRate = productInfo ? productInfo.rate : 0;
+            const productInfo = infoByName.get((item.name || "").toLowerCase().trim());
+            const productCode = productInfo ? productInfo.item_code || "" : "";
+            const productDescription = (item.name === "Freight" || !productInfo) ? "" : (productInfo.technical_specs || "");
+            const productRate = productInfo ? rateForNob(productInfo, leadNob) : 0;
 
             return {
               id: index + 1,
@@ -994,9 +922,6 @@ const QuotationForm = ({
         handleSpecialDiscountChange={handleSpecialDiscountChangeWrapper}
         specialDiscount={specialDiscount}
         setSpecialDiscount={setSpecialDiscount}
-        productCodes={productCodes}
-        productNames={productNames}
-        productData={productData}
         setQuotationData={setQuotationData}
         isLoading={isItemsLoading}
         hiddenColumns={hiddenColumns}

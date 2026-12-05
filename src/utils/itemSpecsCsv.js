@@ -1,28 +1,26 @@
-// Items Master > Template / Import: one row per item with its Basic, Lite Plus
-// and Ultra Tough details, as a CSV laid out like the old item_master sheet.
+// Items Master > Export / Import: one CSV row per item (Basic, Lite and UT
+// items are separate rows), with its common item's details on the same row.
 //
-//   row 1 (banner):  .  .  .  .  BASIC ...  LITE PLUS SERIES ...  ULTRA TOUGH SERIES ...
-//   row 2 (header):  S.NO | Item Code | Product Name | Unit |
-//                    Technical Spec | Rate | Reseller Rate                    (Basic)
-//                    Technical Spec | Rate | Remarks | Video                  (Lite Plus)
-//                    Technical Spec | Rate | Remarks | Video                  (Ultra Tough)
+//   S.NO | Item Code | Item Name | Type | Unit | Rate | Reseller Rate |
+//   Technical Spec | Remarks | Video | Common Name | Category | GST %
 //
-// The Photos column is not part of the file: images are managed on the item's
-// own page and an import never touches them. Items are matched by Item Code
-// (Product Name breaks ties). Importing updates lto_items (Product Name when
-// matched by code, Unit) and upserts one lto_item_specs row per (item, series);
-// only values that differ from what is stored are written.
+// Images are not part of the file: they are managed on the item's own page
+// and an import never touches them.
 //
-// Older files without the Unit / Basic columns (Lite + Ultra only) still import.
+// Import (nothing is written until the user confirms):
+//   - rows are matched by Item Code (Item Name breaks ties), else by Item Name;
+//   - Item Name is changed only when the row was matched by its code;
+//   - item fields: a blank cell clears that value (the export is pre-filled);
+//   - Common Name: links the item to that common (created if new); blank = keep;
+//   - Category / GST %: written to the item's common, shared by its sibling
+//     items -- rows of one common must agree; blank Category clears it, blank
+//     GST % keeps it;
+//   - only rows that differ from the database are sent, through the
+//     lto_import_items RPC (Database/51_item_import_rpc.sql).
+// Columns missing from the file are left as they are.
 import supabase from "./supabase";
 import { fetchAllRows } from "./fetchAllRows";
-import { fetchItemCatalog, SPEC_TYPES, ITEM_UNITS, isHttpUrl } from "./itemCatalog";
-
-const SERIES = [
-  { key: "basic", label: "Basic", type: SPEC_TYPES.basic, banner: "BASIC", fields: ["Technical Spec", "Rate", "Reseller Rate"] },
-  { key: "lite", label: "Lite Plus", type: SPEC_TYPES.lite, banner: "LITE PLUS SERIES - Max 10% Discount", fields: ["Technical Spec", "Rate", "Remarks", "Video"] },
-  { key: "ultra", label: "Ultra Tough", type: SPEC_TYPES.ultra, banner: "ULTRA TOUGH SERIES", fields: ["Technical Spec", "Rate", "Remarks", "Video"] },
-];
+import { ITEM_UNITS, ITEM_TYPES, isHttpUrl } from "./itemCatalog";
 
 // ---- CSV text <-> rows (RFC 4180: quotes, commas and line breaks in cells) ----
 
@@ -54,47 +52,6 @@ export function parseCsv(text) {
   return rows;
 }
 
-// ---- Export ----------------------------------------------------------------
-
-const HEADER = ["S.NO", "Item Code", "Product Name", "Unit", ...SERIES.flatMap((s) => s.fields)];
-
-const specCells = (s, r) =>
-  s.key === "basic"
-    ? [r?.technical_specs ?? "", r?.rate ?? "", r?.reseller_rate ?? ""]
-    : [r?.technical_specs ?? "", r?.rate ?? "", r?.remarks ?? "", r?.video ?? ""];
-
-// Builds the whole file, pre-filled with what's currently stored, so the same
-// file works for first-time entry and for editing existing values.
-export async function buildTemplateCsv() {
-  const [{ data: items, error: itemsErr }, { data: specs, error: specsErr }] = await Promise.all([
-    fetchAllRows(() => supabase.from("lto_items").select("uuid, item_name, item_code, unit").order("item_name", { ascending: true })),
-    fetchAllRows(() =>
-      supabase
-        .from("lto_item_specs")
-        .select("item_uuid, type, rate, reseller_rate, technical_specs, remarks, video")
-        .in("type", SERIES.map((s) => s.type))
-        .order("uuid")
-    ),
-  ]);
-  if (itemsErr || specsErr) throw itemsErr || specsErr;
-
-  const byItem = new Map();
-  (specs || []).forEach((s) => {
-    if (!byItem.has(s.item_uuid)) byItem.set(s.item_uuid, {});
-    byItem.get(s.item_uuid)[s.type] = s;
-  });
-
-  const banner = ["", "", "", "", ...SERIES.flatMap((s) => [s.banner, ...Array(s.fields.length - 1).fill("")])];
-  const lines = [banner, HEADER].map((r) => r.map(escapeCell).join(","));
-  (items || []).forEach((it, i) => {
-    const have = byItem.get(it.uuid) || {};
-    const cells = [i + 1, it.item_code || "", it.item_name || "", it.unit || ""];
-    SERIES.forEach((s) => cells.push(...specCells(s, have[s.type])));
-    lines.push(cells.map(escapeCell).join(","));
-  });
-  return { csv: lines.join("\r\n"), count: (items || []).length };
-}
-
 export function downloadCsvText(filename, csv) {
   const blob = new Blob([String.fromCharCode(0xfeff), csv], { type: "text/csv;charset=utf-8;" }); // BOM so Excel reads UTF-8
   const url = URL.createObjectURL(blob);
@@ -107,227 +64,256 @@ export function downloadCsvText(filename, csv) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// ---- Import ----------------------------------------------------------------
+// ---- Columns -------------------------------------------------------------------
 
-const norm = (v) => String(v ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+const COLS = [
+  { key: "code", label: "Item Code" },
+  { key: "name", label: "Item Name" },
+  { key: "type", label: "Type" },
+  { key: "unit", label: "Unit" },
+  { key: "rate", label: "Rate" },
+  { key: "reseller", label: "Reseller Rate" },
+  { key: "spec", label: "Technical Spec" },
+  { key: "remarks", label: "Remarks" },
+  { key: "video", label: "Video" },
+  { key: "common", label: "Common Name" },
+  { key: "category", label: "Category" },
+  { key: "gst", label: "GST %" },
+];
 
-// Finds the header row and the column of every field. Works with or without
-// the banner row above it, and with the old two-series layout.
-function locateColumns(rows) {
-  const headerIdx = rows.findIndex((r) => r.some((c) => norm(c) === "item code"));
-  if (headerIdx < 0) throw new Error('This file has no "Item Code" column. Please use the Template file.');
-  const header = rows[headerIdx].map(norm);
-  const codeCol = header.indexOf("item code");
-  const nameCol = header.indexOf("product name");
-  const unitCol = header.indexOf("unit");
+const TYPE_LABEL = Object.fromEntries(ITEM_TYPES.map((t) => [t.value, t.label]));
+const TYPE_BY_LABEL = Object.fromEntries(ITEM_TYPES.flatMap((t) => [[t.label.toLowerCase(), t.value], [t.value, t.value]]));
 
-  const specStarts = header.map((h, i) => (h === "technical spec" ? i : -1)).filter((i) => i >= 0);
-  if (specStarts.length < 2) throw new Error('Expected a "Technical Spec" column for each series. Please use the Template file.');
-  // 3 blocks = Basic, Lite, Ultra; 2 blocks = the older Lite, Ultra file.
-  const series = specStarts.length >= 3 ? SERIES : SERIES.slice(1);
+const ITEM_SELECT =
+  "uuid, item_name, item_code, type, unit, rate, reseller_rate, technical_specs, remarks, video, common_uuid, " +
+  "lto_item_commons(common_item_name, item_category, gst_percent)";
 
-  const blocks = series.map((s, n) => {
-    const from = specStarts[n];
-    const to = specStarts[n + 1] ?? header.length;
-    const find = (label) => {
-      for (let i = from; i < to; i++) if (header[i] === label) return i;
-      return -1;
-    };
-    return { ...s, spec: from, rate: find("rate"), reseller: find("reseller rate"), remarks: find("remarks"), video: find("video") };
-  });
-  blocks.forEach((b) => {
-    if (b.rate < 0) throw new Error(`The ${b.label} block has no "Rate" column.`);
-  });
-  return { headerIdx, codeCol, nameCol, unitCol, blocks };
+async function fetchAllItems() {
+  const { data, error } = await fetchAllRows(() =>
+    supabase.from("lto_items").select(ITEM_SELECT).order("item_name", { ascending: true }).order("uuid")
+  );
+  if (error) throw error;
+  return (data || []).map(({ lto_item_commons: c, ...it }) => ({
+    ...it,
+    common_name: c?.common_item_name || "",
+    item_category: c?.item_category || "",
+    gst_percent: c?.gst_percent ?? null,
+  }));
 }
 
-const toRate = (v) => {
-  const s = String(v ?? "").replace(/[₹,\s]/g, "");
+// ---- Export --------------------------------------------------------------------
+
+// The whole item master, pre-filled, so the same file works for first-time
+// entry and for editing existing values.
+export async function buildTemplateCsv() {
+  const items = await fetchAllItems();
+  const lines = [["S.NO", ...COLS.map((c) => c.label)].map(escapeCell).join(",")];
+  items.forEach((it, i) => {
+    const cells = [
+      i + 1, it.item_code || "", it.item_name || "", TYPE_LABEL[it.type] || "Basic", it.unit || "",
+      it.rate ?? "", it.reseller_rate ?? "", it.technical_specs || "", it.remarks || "", it.video || "",
+      it.common_name, it.item_category, it.gst_percent ?? "",
+    ];
+    lines.push(cells.map(escapeCell).join(","));
+  });
+  return { csv: lines.join("\r\n"), count: items.length };
+}
+
+// ---- Import --------------------------------------------------------------------
+
+const norm = (v) => String(v ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+const blankToNull = (v) => (String(v ?? "").trim() ? String(v).trim() : null);
+
+const toNumber = (v, { max = null } = {}) => {
+  const s = String(v ?? "").replace(/[₹,%\s]/g, "");
   if (!s) return { value: null };
   const n = Number(s);
-  return Number.isFinite(n) && n >= 0 ? { value: n } : { error: `"${String(v).trim()}" is not a valid number` };
+  if (!Number.isFinite(n) || n < 0 || (max !== null && n > max)) return { error: `"${String(v).trim()}" is not a valid number` };
+  return { value: n };
 };
 
-const same = (a, b) => (a ?? null) === (b ?? null);
 const sameNum = (a, b) => (a === null || a === undefined ? null : Number(a)) === (b === null || b === undefined ? null : Number(b));
+const sameText = (a, b) => (a || null) === (b || null);
 
-// Parses the file and matches every row to an item. Nothing is written.
-// Returns { entries, itemUpdates, errors, skipped, unchanged, rowCount }:
-//   entries      spec rows to upsert { item_uuid, itemName, itemCode, type, seriesKey,
-//                rate, reseller_rate, technical_specs, remarks, video, isNew }
-//   itemUpdates  lto_items changes { uuid, item_name, unit, oldName, oldUnit, renamed, unitChanged }
+function locateColumns(rows) {
+  const headerIdx = rows.findIndex((r) => r.some((c) => norm(c) === "item code"));
+  if (headerIdx < 0) throw new Error('This file has no "Item Code" column. Please export the items first and use that file.');
+  const header = rows[headerIdx].map(norm);
+  const col = Object.fromEntries(COLS.map((c) => [c.key, header.indexOf(c.label.toLowerCase())]));
+  if (col.name < 0) throw new Error('This file has no "Item Name" column. Please export the items first and use that file.');
+  if (header.includes("lite") || header.filter((h) => h === "technical spec").length > 1) {
+    throw new Error("This is the old Basic / Lite / UT file. Please export the items again and use the new file.");
+  }
+  return { headerIdx, col };
+}
+
+// Parses the file and works out what would change. Nothing is written.
+// Returns { changes, newCommons, errors, unchanged, rowCount }:
+//   changes     rows for lto_import_items, each with a human summary (`what`)
+//   newCommons  common names that will be created
 export async function analyzeImport(text) {
   const rows = parseCsv(text);
-  const { headerIdx, codeCol, nameCol, unitCol, blocks } = locateColumns(rows);
-  const catalog = await fetchItemCatalog({ force: true });
+  const { headerIdx, col } = locateColumns(rows);
+  const items = await fetchAllItems();
 
   const byCode = new Map();
   const byName = new Map();
-  catalog.forEach((it) => {
-    if (it.code) {
-      const k = norm(it.code);
+  const commonNames = new Set();
+  items.forEach((it) => {
+    if (it.item_code) {
+      const k = norm(it.item_code);
       byCode.set(k, [...(byCode.get(k) || []), it]);
     }
-    byName.set(norm(it.name), it);
+    byName.set(norm(it.item_name), it);
+    if (it.common_name) commonNames.add(norm(it.common_name));
   });
 
   const errors = [];
-  let skipped = 0;
+  const changes = [];
+  const newCommons = new Map(); // norm -> display name
+  const commonValues = new Map(); // norm(common) -> { category, gst, line }
+  const claimedNames = new Map(); // norm(new item name) -> uuid
+  const seen = new Set();
+  let unchanged = 0;
   let rowCount = 0;
-  const entries = [];
-  const itemChanges = new Map(); // uuid -> pending lto_items change
-  const claimedNames = new Map(); // norm(new name) -> uuid, to catch two renames to one name
-  const seenItems = new Set();
 
   for (let r = headerIdx + 1; r < rows.length; r++) {
     const row = rows[r];
     if (row.every((c) => !String(c ?? "").trim())) continue;
     const line = r + 1;
-    const code = String(row[codeCol] ?? "").trim();
-    const name = nameCol >= 0 ? String(row[nameCol] ?? "").trim() : "";
-    if (!code && !name) { errors.push({ line, message: "No Item Code or Product Name" }); continue; }
+    const cell = (k) => (col[k] >= 0 ? String(row[col[k]] ?? "").trim() : undefined); // undefined = column not in file
+    const code = cell("code") || "";
+    const name = cell("name") || "";
+    if (!code && !name) { errors.push({ line, message: "No Item Code or Item Name" }); continue; }
     rowCount++;
 
+    // match
     let item = null;
-    let matchedByCode = false;
+    let byItsCode = false;
     if (code) {
       const candidates = byCode.get(norm(code)) || [];
-      if (candidates.length === 1) { item = candidates[0]; matchedByCode = true; }
+      if (candidates.length === 1) { item = candidates[0]; byItsCode = true; }
       else if (candidates.length > 1) {
-        item = candidates.find((c) => norm(c.name) === norm(name)) || null;
-        if (!item) { errors.push({ line, message: `Item Code ${code} belongs to ${candidates.length} items; the Product Name doesn't pick one` }); continue; }
+        item = candidates.find((c) => norm(c.item_name) === norm(name)) || null;
+        if (!item) { errors.push({ line, message: `Item Code ${code} belongs to ${candidates.length} items; the Item Name doesn't pick one` }); continue; }
       }
     }
     if (!item && name) item = byName.get(norm(name)) || null;
     if (!item) { errors.push({ line, message: `No item found for ${code ? `code ${code}` : `"${name}"`}` }); continue; }
-    if (seenItems.has(item.uuid)) { errors.push({ line, message: `${item.name} appears more than once in the file` }); continue; }
+    if (seen.has(item.uuid)) { errors.push({ line, message: `${item.item_name} appears more than once in the file` }); continue; }
 
-    // Item-level fields (Product Name only when the row was matched by its code).
-    const change = { uuid: item.uuid, item_name: item.name, unit: item.unit || null, oldName: item.name, oldUnit: item.unit || "", renamed: false, unitChanged: false };
-    if (matchedByCode && name && name !== item.name) {
+    const next = {
+      uuid: item.uuid, item_name: item.item_name, unit: item.unit || null, type: item.type || "basic",
+      rate: item.rate ?? null, reseller_rate: item.reseller_rate ?? null, technical_specs: item.technical_specs || null,
+      remarks: item.remarks || null, video: item.video || null, common_name: item.common_name || null,
+      item_category: item.item_category || null, set_category: false, gst_percent: null,
+    };
+    const what = [];
+    let bad = null;
+
+    if (byItsCode && name && name !== item.item_name) {
       const taken = byName.get(norm(name));
-      if (taken && taken.uuid !== item.uuid) { errors.push({ line, message: `Cannot rename ${item.name} to "${name}": another item already has that name` }); continue; }
       const claimedBy = claimedNames.get(norm(name));
-      if (claimedBy && claimedBy !== item.uuid) { errors.push({ line, message: `Two rows rename items to "${name}"` }); continue; }
-      change.item_name = name;
-      change.renamed = true;
+      if (taken && taken.uuid !== item.uuid) bad = `Cannot rename ${item.item_name} to "${name}": another item has that name`;
+      else if (claimedBy && claimedBy !== item.uuid) bad = `Two rows rename items to "${name}"`;
+      else { next.item_name = name; what.push("name"); }
     }
-    if (unitCol >= 0) {
-      const raw = String(row[unitCol] ?? "").trim();
-      const unit = ITEM_UNITS.find((u) => u.toLowerCase() === raw.toLowerCase()) || raw;
-      const next = unit || null;
-      if ((next || "") !== (item.unit || "")) { change.unit = next; change.unitChanged = true; }
+    const typeCell = cell("type");
+    if (!bad && typeCell !== undefined && typeCell) {
+      const t = TYPE_BY_LABEL[typeCell.toLowerCase()];
+      if (!t) bad = `Type "${typeCell}" must be Basic, Lite or UT`;
+      else if (t !== next.type) { next.type = t; what.push("type"); }
+    }
+    const unitCell = cell("unit");
+    if (!bad && unitCell !== undefined) {
+      const unit = ITEM_UNITS.find((u) => u.toLowerCase() === unitCell.toLowerCase()) || unitCell || null;
+      if (!sameText(unit, next.unit)) { next.unit = unit; what.push("unit"); }
+    }
+    for (const [k, field, label] of [["rate", "rate", "Rate"], ["reseller", "reseller_rate", "Reseller Rate"]]) {
+      const c = cell(k);
+      if (bad || c === undefined) continue;
+      const n = toNumber(c);
+      if (n.error) { bad = `${label}: ${n.error}`; break; }
+      if (!sameNum(n.value, next[field])) { next[field] = n.value; what.push(label.toLowerCase()); }
+    }
+    for (const [k, field, label] of [["spec", "technical_specs", "spec"], ["remarks", "remarks", "remarks"], ["video", "video", "video"]]) {
+      const c = cell(k);
+      if (bad || c === undefined) continue;
+      if (k === "video" && c && !isHttpUrl(c)) { bad = "Video must be a link starting with http(s)://"; break; }
+      const v = blankToNull(c);
+      if (!sameText(v, next[field])) { next[field] = v; what.push(label); }
     }
 
-    const found = [];
-    let rowBad = false;
-    blocks.forEach((b) => {
-      if (rowBad) return;
-      const cell = (i) => (i >= 0 ? String(row[i] ?? "").trim() : "");
-      const rate = toRate(row[b.rate]);
-      if (rate.error) { errors.push({ line, message: `${item.name} (${b.label} Rate): ${rate.error}` }); rowBad = true; return; }
-      const e = {
-        item_uuid: item.uuid, itemName: item.name, itemCode: item.code, type: b.type, seriesKey: b.key,
-        rate: rate.value, technical_specs: cell(b.spec) || null,
-      };
-      if (b.key === "basic") {
-        const resell = b.reseller >= 0 ? toRate(row[b.reseller]) : { value: null };
-        if (resell.error) { errors.push({ line, message: `${item.name} (Reseller Rate): ${resell.error}` }); rowBad = true; return; }
-        e.reseller_rate = resell.value;
-        e.remarks = null;
-        e.video = null;
-        e.blank = rate.value === null && resell.value === null && !e.technical_specs;
-      } else {
-        const video = cell(b.video);
-        if (video && !isHttpUrl(video)) { errors.push({ line, message: `${item.name} (${b.label}): Video must be a link starting with http(s)://` }); rowBad = true; return; }
-        e.reseller_rate = null;
-        e.remarks = cell(b.remarks) || null;
-        e.video = video || null;
-        e.blank = rate.value === null && !e.technical_specs && !e.remarks && !e.video;
+    // common
+    let commonKey = norm(next.common_name);
+    const commonCell = cell("common");
+    if (!bad && commonCell) {
+      if (norm(commonCell) !== norm(item.common_name)) {
+        next.common_name = commonCell;
+        what.push("common");
+        if (!commonNames.has(norm(commonCell))) newCommons.set(norm(commonCell), commonCell);
       }
-      found.push(e);
-    });
-    if (rowBad) continue;
-    seenItems.add(item.uuid);
-    if (change.renamed) claimedNames.set(norm(change.item_name), item.uuid);
-    if (change.renamed || change.unitChanged) itemChanges.set(item.uuid, change);
-    entries.push(...found);
-  }
-
-  // Compare with what is stored: a series left blank for an item with no row
-  // yet is skipped, identical values are skipped, anything else is written
-  // (for an item that already has a row, blank cells clear it).
-  const existing = await fetchExistingSpecs([...new Set(entries.map((e) => e.item_uuid))]);
-  const toWrite = [];
-  let unchanged = 0;
-  entries.forEach((e) => {
-    const have = existing.get(`${e.item_uuid}:${e.type}`);
-    if (!have) {
-      if (e.blank) { skipped++; return; }
-      toWrite.push({ ...e, isNew: true });
-      return;
+      commonKey = norm(commonCell);
     }
-    const identical =
-      sameNum(have.rate, e.rate) &&
-      same(have.technical_specs || null, e.technical_specs) &&
-      (e.seriesKey === "basic"
-        ? sameNum(have.reseller_rate, e.reseller_rate)
-        : same(have.remarks || null, e.remarks) && same(have.video || null, e.video));
-    if (identical) { unchanged++; return; }
-    toWrite.push({ ...e, isNew: false });
-  });
-  return { entries: toWrite, itemUpdates: [...itemChanges.values()], errors, skipped, unchanged, rowCount };
-}
+    const catCell = cell("category");
+    const gstCell = cell("gst");
+    let gst = { value: null };
+    if (!bad && gstCell !== undefined) {
+      gst = toNumber(gstCell, { max: 100 });
+      if (gst.error) bad = `GST %: ${gst.error}`;
+    }
+    if (!bad && commonKey) {
+      const prev = commonValues.get(commonKey);
+      const cat = catCell === undefined ? undefined : blankToNull(catCell);
+      if (prev && cat !== undefined && prev.category !== undefined && !sameText(prev.category, cat)) {
+        bad = `Category "${cat || ""}" differs from line ${prev.line} for the same common item`;
+      } else if (prev && gst.value !== null && prev.gst !== null && !sameNum(prev.gst, gst.value)) {
+        bad = `GST % ${gst.value} differs from line ${prev.line} for the same common item`;
+      } else {
+        commonValues.set(commonKey, {
+          category: cat !== undefined ? cat : prev?.category,
+          gst: gst.value !== null ? gst.value : prev?.gst ?? null,
+          line: prev?.line ?? line,
+        });
+        const sameCommon = norm(item.common_name) === commonKey;
+        if (cat !== undefined) {
+          next.item_category = cat;
+          next.set_category = true;
+          if (!sameCommon || !sameText(cat, item.item_category)) what.push("category");
+        }
+        if (gst.value !== null) {
+          next.gst_percent = gst.value;
+          if (!sameCommon || !sameNum(gst.value, item.gst_percent)) what.push("GST");
+        }
+      }
+    }
 
-async function fetchExistingSpecs(uuids) {
-  const map = new Map();
-  for (let i = 0; i < uuids.length; i += 150) {
-    const { data, error } = await supabase
-      .from("lto_item_specs")
-      .select("item_uuid, type, rate, reseller_rate, technical_specs, remarks, video")
-      .in("item_uuid", uuids.slice(i, i + 150))
-      .in("type", SERIES.map((s) => s.type));
-    if (error) throw error;
-    (data || []).forEach((r) => map.set(`${r.item_uuid}:${r.type}`, r));
+    if (bad) { errors.push({ line, message: `${item.item_name}: ${bad}` }); continue; }
+    seen.add(item.uuid);
+    if (what.includes("name")) claimedNames.set(norm(next.item_name), item.uuid);
+    if (what.length === 0) { unchanged++; continue; }
+    changes.push({ ...next, what, oldName: item.item_name });
   }
-  return map;
+
+  return { changes, newCommons: [...newCommons.values()], errors, unchanged, rowCount };
 }
 
-// Writes the analysed changes (images are not in any payload, so existing
-// images stay). onProgress(done, total) is called after every request.
-export async function applyImport({ entries, itemUpdates = [] }, updatedBy, onProgress) {
-  const now = new Date().toISOString();
-  const total = entries.length + itemUpdates.length;
+// Writes the analysed changes in chunks (each chunk is one transaction).
+// onProgress(done, total) is called after every chunk.
+export async function applyImport({ changes }, updatedBy, onProgress) {
+  const total = changes.length;
   let done = 0;
   const step = 500;
-
-  for (let i = 0; i < itemUpdates.length; i += step) {
-    const chunk = itemUpdates.slice(i, i + step).map((c) => ({
-      uuid: c.uuid, item_name: c.item_name, unit: c.unit, updated_at: now, updated_by: updatedBy || null,
-    }));
-    const { error } = await supabase.from("lto_items").upsert(chunk, { onConflict: "uuid" });
+  for (let i = 0; i < changes.length; i += step) {
+    const chunk = changes.slice(i, i + step).map((c) => {
+      const row = { ...c };
+      delete row.what;
+      delete row.oldName;
+      return row;
+    });
+    const { error } = await supabase.rpc("lto_import_items", { p_rows: chunk, p_updated_by: updatedBy || null });
     if (error) throw error;
     done += chunk.length;
     onProgress?.(done, total);
-  }
-
-  // Basic rows also carry reseller_rate; keep each request's columns uniform
-  // so a series never overwrites a column it doesn't own.
-  const toPayload = (e) => {
-    const base = {
-      item_uuid: e.item_uuid, type: e.type, rate: e.rate, technical_specs: e.technical_specs,
-      updated_at: now, updated_by: updatedBy || null,
-    };
-    return e.seriesKey === "basic" ? { ...base, reseller_rate: e.reseller_rate } : { ...base, remarks: e.remarks, video: e.video };
-  };
-  for (const key of ["basic", "series"]) {
-    const group = entries.filter((e) => (key === "basic" ? e.seriesKey === "basic" : e.seriesKey !== "basic")).map(toPayload);
-    for (let i = 0; i < group.length; i += step) {
-      const chunk = group.slice(i, i + step);
-      const { error } = await supabase.from("lto_item_specs").upsert(chunk, { onConflict: "item_uuid,type" });
-      if (error) throw error;
-      done += chunk.length;
-      onProgress?.(done, total);
-    }
   }
 }

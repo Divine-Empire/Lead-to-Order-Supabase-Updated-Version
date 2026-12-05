@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { PlusIcon, TrashIcon } from "../../components/Icons";
 import Select from "react-select";
+import ItemSearchMenu from "../../components/ItemSearchMenu";
+import { rateForNob } from "../../utils/itemSearch";
 
 // "PACKAGING AND FORWARDING" has no persisted flag column of its own (unlike
 // Freight's is_freight on lto_make_quotation_items) -- name is the only
@@ -88,9 +90,6 @@ const ItemsTable = ({
   handleAddItem,
   specialDiscount,
   setSpecialDiscount,
-  productCodes,
-  productNames,
-  productData,
   setQuotationData,
   handleSpecialDiscountChange,
   isLoading,
@@ -119,6 +118,19 @@ const ItemsTable = ({
 
   const [activeDropdown, setActiveDropdown] = useState(null);
   const [searchTerm, setSearchTerm] = useState({});
+
+  // Item picked from the server-side search (ItemSearchMenu): fill the row from it.
+  // Rate = reseller rate for a RESELLER lead (falls back to rate); GST from the
+  // item's common (default 18); unit from the item when it has one.
+  const applyPickedItem = (rowId, picked) => {
+    setActiveDropdown(null);
+    handleItemChange(rowId, "code", picked.item_code || "");
+    handleItemChange(rowId, "name", picked.item_name);
+    handleItemChange(rowId, "description", picked.item_name === "Freight" ? "" : (picked.technical_specs || "").trim());
+    handleItemChange(rowId, "rate", rateForNob(picked, leadNob));
+    handleItemChange(rowId, "gst", picked.item_name === "Freight" ? 0 : (picked.gst_percent ?? 18));
+    if (picked.unit) handleItemChange(rowId, "units", picked.unit);
+  };
 
   const calculateColSpan = () => {
     let baseSpan = 11; // Start with max columns
@@ -363,79 +375,11 @@ const ItemsTable = ({
                           />
 
                           {activeDropdown === `code-${item.id}` && (
-                            <>
-                              <div
-                                className="fixed inset-0 z-10"
-                                onClick={() => setActiveDropdown(null)}
-                              />
-                              <div className="absolute z-20 mt-1 w-56 max-h-60 overflow-y-auto bg-white rounded-md border border-gray-300 shadow-lg">
-                                {productCodes
-                                  .filter((code) =>
-                                    code
-                                      .toLowerCase()
-                                      .includes(
-                                        (
-                                          searchTerm[`code-${item.id}`] || ""
-                                        ).toLowerCase()
-                                      )
-                                  )
-                                  .map((code) => (
-                                    <div
-                                      key={code}
-                                      className="px-3 py-2 cursor-pointer hover:bg-primary/5"
-                                      onClick={() => {
-                                        handleItemChange(item.id, "code", code);
-                                        setActiveDropdown(null);
-
-                                        // Always sync with product data when code changes
-                                        if (productData[code]) {
-                                          const productInfo = productData[code];
-                                          handleItemChange(
-                                            item.id,
-                                            "name",
-                                            productInfo.name
-                                          );
-                                          const desc = productInfo.description || "";
-                                          const warr = productInfo.warranty || "";
-                                          const fullDesc = productInfo.name === "Freight" ? "" : (desc + (warr ? (desc ? " " : "") + warr : "")).trim();
-                                          handleItemChange(
-                                            item.id,
-                                            "description",
-                                            fullDesc
-                                          );
-                                          const isReseller = (leadNob || "").toString().toUpperCase() === "RESELLER";
-                                          const selectedRate = isReseller ? (productInfo.reseller_rate || productInfo.rate || 0) : (productInfo.rate || 0);
-                                          handleItemChange(
-                                            item.id,
-                                            "rate",
-                                            selectedRate
-                                          );
-                                          handleItemChange(
-                                            item.id,
-                                            "gst",
-                                            productInfo.name === "Freight" ? 0 : (productInfo.gst !== undefined ? productInfo.gst : 18)
-                                          );
-                                        }
-                                      }}
-                                    >
-                                      {code}
-                                    </div>
-                                  ))}
-                                {productCodes.filter((code) =>
-                                  code
-                                    .toLowerCase()
-                                    .includes(
-                                      (
-                                        searchTerm[`code-${item.id}`] || ""
-                                      ).toLowerCase()
-                                    )
-                                ).length === 0 && (
-                                    <div className="px-3 py-2 text-gray-500 text-sm">
-                                      No results found
-                                    </div>
-                                  )}
-                              </div>
-                            </>
+                            <ItemSearchMenu
+                              query={searchTerm[`code-${item.id}`] || ""}
+                              onSelect={(picked) => applyPickedItem(item.id, picked)}
+                              onClose={() => setActiveDropdown(null)}
+                            />
                           )}
                         </div>
                       </td>
@@ -477,79 +421,11 @@ const ItemsTable = ({
                           />
 
                           {activeDropdown === `name-${item.id}` && (
-                            <>
-                              <div
-                                className="fixed inset-0 z-10"
-                                onClick={() => setActiveDropdown(null)}
-                              />
-                              <div className="absolute z-20 mt-1 w-56 max-h-60 overflow-y-auto bg-white rounded-md border border-gray-300 shadow-lg">
-                                {productNames
-                                  .filter((name) =>
-                                    name
-                                      .toLowerCase()
-                                      .includes(
-                                        (
-                                          searchTerm[`name-${item.id}`] || ""
-                                        ).toLowerCase()
-                                      )
-                                  )
-                                  .map((name) => (
-                                    <div
-                                      key={name}
-                                      className="px-3 py-2 cursor-pointer hover:bg-primary/5"
-                                      onClick={() => {
-                                        handleItemChange(item.id, "name", name);
-                                        setActiveDropdown(null);
-
-                                        // Always sync with product data when name changes
-                                        if (productData[name]) {
-                                          const productInfo = productData[name];
-                                          handleItemChange(
-                                            item.id,
-                                            "code",
-                                            productInfo.code
-                                          );
-                                          const desc = productInfo.description || "";
-                                          const warr = productInfo.warranty || "";
-                                          const fullDesc = name === "Freight" ? "" : (desc + (warr ? (desc ? " " : "") + warr : "")).trim();
-                                          handleItemChange(
-                                            item.id,
-                                            "description",
-                                            fullDesc
-                                          );
-                                          const isReseller = (leadNob || "").toString().toUpperCase() === "RESELLER";
-                                          const selectedRate = isReseller ? (productInfo.reseller_rate || productInfo.rate || 0) : (productInfo.rate || 0);
-                                          handleItemChange(
-                                            item.id,
-                                            "rate",
-                                            selectedRate
-                                          );
-                                          handleItemChange(
-                                            item.id,
-                                            "gst",
-                                            name === "Freight" ? 0 : (productInfo.gst !== undefined ? productInfo.gst : 18)
-                                          );
-                                        }
-                                      }}
-                                    >
-                                      {name}
-                                    </div>
-                                  ))}
-                                {productNames.filter((name) =>
-                                  name
-                                    .toLowerCase()
-                                    .includes(
-                                      (
-                                        searchTerm[`name-${item.id}`] || ""
-                                      ).toLowerCase()
-                                    )
-                                ).length === 0 && (
-                                    <div className="px-3 py-2 text-gray-500 text-sm">
-                                      No results found
-                                    </div>
-                                  )}
-                              </div>
-                            </>
+                            <ItemSearchMenu
+                              query={searchTerm[`name-${item.id}`] || ""}
+                              onSelect={(picked) => applyPickedItem(item.id, picked)}
+                              onClose={() => setActiveDropdown(null)}
+                            />
                           )}
                         </div>
                       </td>

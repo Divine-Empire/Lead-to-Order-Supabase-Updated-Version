@@ -1,14 +1,18 @@
 import { useState, useEffect, useContext, useRef } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, Link } from "react-router-dom";
 import { ArrowLeft, Save, ImagePlus, X, ExternalLink, Loader2 } from "lucide-react";
 import { AuthContext } from "../../App";
 import useConfirmDialog from "../../components/useConfirmDialog";
+import SearchableDropdown from "../../components/SearchableDropdown";
 import {
-  SPEC_TYPES,
+  ITEM_TYPES,
+  ITEM_TYPE_LABEL,
   ITEM_UNITS,
   IMAGE_TYPES,
-  fetchItemWithSpecs,
-  saveItemDetails,
+  fetchItemDetail,
+  fetchItemCategories,
+  clearItemCategoryCache,
+  saveItemV2,
   uploadItemImage,
   removeItemImages,
   validateImageFile,
@@ -17,25 +21,22 @@ import {
 } from "../../utils/itemCatalog";
 
 // Master > Items > one item (/master/items/:id, admin only).
-// Loads the item and its spec rows in one request and saves everything in
-// one RPC (lto_save_item_details). New images are uploaded only on Save.
+// Every item (Basic / Lite / UT) is its own row in lto_items with its own rate,
+// specs, remarks, image and video. Category / GST / HSN belong to the item's
+// common (lto_item_commons) and are shared with its sibling items.
+// Loads in two requests and saves in one RPC (lto_save_item_v2). A new image
+// is uploaded only on Save.
 
 const SECTION_STYLE = {
-  basic: { box: "border-gray-200 bg-gray-50", head: "bg-gray-100 text-gray-800 border-gray-200" },
-  lite: { box: "border-brand-200 bg-brand-50/40", head: "bg-brand-50 text-brand-800 border-brand-200" },
-  ultra: { box: "border-[#BBF7D0] bg-[#F0FDF4]", head: "bg-[#DCFCE7] text-[#166534] border-[#BBF7D0]" },
+  item: { box: "border-gray-200 bg-gray-50", head: "bg-gray-100 text-gray-800 border-gray-200" },
+  common: { box: "border-brand-200 bg-brand-50/40", head: "bg-brand-50 text-brand-800 border-brand-200" },
 };
 
-const emptySeries = () => ({ rate: "", technical_specs: "", remarks: "", img: "", video: "", file: null, preview: "" });
-
-const fromRow = (row) => ({
-  ...emptySeries(),
-  rate: row?.rate ?? "",
-  technical_specs: row?.technical_specs || "",
-  remarks: row?.remarks || "",
-  img: row?.img || "",
-  video: row?.video || "",
-});
+const EMPTY_ITEM = {
+  item_name: "", item_code: "", unit: "", type: "basic", rate: "", reseller_rate: "",
+  technical_specs: "", remarks: "", img: "", video: "",
+};
+const EMPTY_COMMON = { common_item_name: "", item_category: "", gst_percent: "18", hsn_code: "" };
 
 const toNumberOrNull = (v) => (v === "" || v === null || v === undefined || Number.isNaN(Number(v)) ? null : Number(v));
 
@@ -129,30 +130,53 @@ export default function ItemDetails() {
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [meta, setMeta] = useState({ updated_at: null, updated_by: null });
-  const [basic, setBasic] = useState({ item_name: "", item_code: "", unit: "", rate: "", reseller_rate: "", technical_specs: "" });
-  const [series, setSeries] = useState({ lite: emptySeries(), ultra: emptySeries() });
-  const savedImages = useRef({ lite: "", ultra: "" }); // image URLs currently stored in the DB
+  const [item, setItem] = useState(EMPTY_ITEM);
+  const [common, setCommon] = useState(EMPTY_COMMON);
+  const [hasCommon, setHasCommon] = useState(false);
+  const [siblings, setSiblings] = useState([]);
+  const [image, setImage] = useState({ file: null, preview: "" });
+  const [categoryOptions, setCategoryOptions] = useState([]);
+
+  // Category dropdown: distinct categories already in use (cached, see itemCatalog.js).
+  useEffect(() => {
+    fetchItemCategories()
+      .then(setCategoryOptions)
+      .catch((err) => console.error("Could not load categories:", err));
+  }, []);
+  const savedImage = useRef(""); // image URL currently stored in the DB
 
   const load = async () => {
     setStatus("loading");
     try {
-      const result = await fetchItemWithSpecs(id);
+      const result = await fetchItemDetail(id);
       if (!result) { setStatus("missing"); return; }
-      const { item, specs } = result;
-      const b = specs[SPEC_TYPES.basic];
-      setBasic({
-        item_name: item.item_name || "",
-        item_code: item.item_code || "",
-        unit: item.unit || "",
-        rate: b?.rate ?? "",
-        reseller_rate: b?.reseller_rate ?? "",
-        technical_specs: b?.technical_specs || "",
+      const { item: it, common: c, siblings: sib } = result;
+      setItem({
+        item_name: it.item_name || "",
+        item_code: it.item_code || "",
+        unit: it.unit || "",
+        type: it.type || "basic",
+        rate: it.rate ?? "",
+        reseller_rate: it.reseller_rate ?? "",
+        technical_specs: it.technical_specs || "",
+        remarks: it.remarks || "",
+        img: it.img || "",
+        video: it.video || "",
       });
-      const lite = fromRow(specs[SPEC_TYPES.lite]);
-      const ultra = fromRow(specs[SPEC_TYPES.ultra]);
-      setSeries({ lite, ultra });
-      savedImages.current = { lite: lite.img, ultra: ultra.img };
-      setMeta({ updated_at: item.updated_at, updated_by: item.updated_by });
+      setCommon({
+        common_item_name: c?.common_item_name || "",
+        item_category: c?.item_category || "",
+        gst_percent: c?.gst_percent ?? "18",
+        hsn_code: c?.hsn_code || "",
+      });
+      setHasCommon(Boolean(c));
+      setSiblings(sib || []);
+      savedImage.current = it.img || "";
+      setImage((prev) => {
+        if (prev.preview) URL.revokeObjectURL(prev.preview);
+        return { file: null, preview: "" };
+      });
+      setMeta({ updated_at: it.updated_at, updated_by: it.updated_by });
       setDirty(false);
       setStatus("ready");
     } catch (err) {
@@ -166,35 +190,35 @@ export default function ItemDetails() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  // Release object URLs used for local image previews.
+  // Release the object URL used for the local image preview.
   useEffect(() => () => {
-    Object.values(series).forEach((s) => s.preview && URL.revokeObjectURL(s.preview));
+    if (image.preview) URL.revokeObjectURL(image.preview);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const setBasicField = (field, value) => {
-    setBasic((prev) => ({ ...prev, [field]: value }));
+  const setItemField = (field, value) => {
+    setItem((prev) => ({ ...prev, [field]: value }));
+    setDirty(true);
+  };
+  const setCommonField = (field, value) => {
+    setCommon((prev) => ({ ...prev, [field]: value }));
     setDirty(true);
   };
 
-  const setSeriesField = (key, field, value) => {
-    setSeries((prev) => ({ ...prev, [key]: { ...prev[key], [field]: value } }));
-    setDirty(true);
-  };
-
-  const pickImage = (key, file) => {
-    setSeries((prev) => {
-      if (prev[key].preview) URL.revokeObjectURL(prev[key].preview);
-      return { ...prev, [key]: { ...prev[key], file, preview: URL.createObjectURL(file) } };
+  const pickImage = (file) => {
+    setImage((prev) => {
+      if (prev.preview) URL.revokeObjectURL(prev.preview);
+      return { file, preview: URL.createObjectURL(file) };
     });
     setDirty(true);
   };
 
-  const removeImage = (key) => {
-    setSeries((prev) => {
-      if (prev[key].preview) URL.revokeObjectURL(prev[key].preview);
-      return { ...prev, [key]: { ...prev[key], file: null, preview: "", img: "" } };
+  const removeImage = () => {
+    setImage((prev) => {
+      if (prev.preview) URL.revokeObjectURL(prev.preview);
+      return { file: null, preview: "" };
     });
+    setItem((prev) => ({ ...prev, img: "" }));
     setDirty(true);
   };
 
@@ -208,73 +232,58 @@ export default function ItemDetails() {
 
   const handleSave = async (e) => {
     e.preventDefault();
-    const name = basic.item_name.trim();
+    const name = item.item_name.trim();
     if (!name) {
       showNotification?.("Item Name is required", "error");
       return;
     }
-    const badVideo = ["lite", "ultra"].find((k) => series[k].video.trim() && !isHttpUrl(series[k].video));
-    if (badVideo) {
-      showNotification?.(`${badVideo === "lite" ? "Lite" : "UT"} Series video must be a full link starting with http(s)://`, "error");
+    if (item.video.trim() && !isHttpUrl(item.video)) {
+      showNotification?.("Video must be a full link starting with http(s)://", "error");
+      return;
+    }
+    const gst = toNumberOrNull(common.gst_percent);
+    if (gst === null || gst < 0 || gst > 100) {
+      showNotification?.("GST % must be a number between 0 and 100", "error");
       return;
     }
 
     setSaving(true);
     const updatedBy = currentUser?.fullName || currentUser?.username || null;
-    const uploaded = [];
+    let uploaded = null;
     try {
-      // Upload new images first (in parallel); the RPC then stores their URLs.
-      const imageUrls = {};
-      await Promise.all(
-        ["lite", "ultra"].map(async (key) => {
-          const s = series[key];
-          if (s.file) {
-            imageUrls[key] = await uploadItemImage(id, SPEC_TYPES[key], s.file);
-            uploaded.push(imageUrls[key]);
-          } else {
-            imageUrls[key] = s.img;
-          }
-        })
-      );
+      let img = item.img || null;
+      if (image.file) {
+        uploaded = await uploadItemImage(id, item.type, image.file);
+        img = uploaded;
+      }
 
-      const seriesPayload = (key) => ({
-        type: SPEC_TYPES[key],
-        rate: toNumberOrNull(series[key].rate),
-        technical_specs: series[key].technical_specs,
-        remarks: series[key].remarks,
-        img: imageUrls[key] || null,
-        video: series[key].video.trim() || null,
-      });
-
-      await saveItemDetails({
+      await saveItemV2({
         uuid: id,
-        name,
-        code: basic.item_code.trim(),
-        unit: basic.unit,
         updatedBy,
-        specs: [
-          {
-            type: SPEC_TYPES.basic,
-            rate: toNumberOrNull(basic.rate),
-            reseller_rate: toNumberOrNull(basic.reseller_rate),
-            technical_specs: basic.technical_specs,
-          },
-          seriesPayload("lite"),
-          seriesPayload("ultra"),
-        ],
+        item: {
+          item_name: name,
+          unit: item.unit,
+          type: item.type,
+          rate: toNumberOrNull(item.rate),
+          reseller_rate: toNumberOrNull(item.reseller_rate),
+          technical_specs: item.technical_specs,
+          remarks: item.remarks,
+          img,
+          video: item.video.trim() || null,
+        },
+        common: { item_category: common.item_category, gst_percent: gst, hsn_code: common.hsn_code },
       });
 
-      // Saved: old images that were replaced or removed can go.
-      const stale = ["lite", "ultra"]
-        .map((key) => savedImages.current[key])
-        .filter((url) => url && !Object.values(imageUrls).includes(url));
-      removeItemImages(stale);
+      clearItemCategoryCache(); // pick up categories added elsewhere (e.g. a CSV import)
+
+      // Saved: the old image, if it was replaced or removed, can go.
+      if (savedImage.current && savedImage.current !== img) removeItemImages([savedImage.current]);
 
       showNotification?.("Item saved", "success");
       await load();
     } catch (err) {
       console.error("Error saving item:", err);
-      removeItemImages(uploaded); // don't leave orphaned uploads behind
+      if (uploaded) removeItemImages([uploaded]); // don't leave an orphaned upload behind
       showNotification?.("Failed to save item: " + itemErrorMessage(err), "error");
     } finally {
       setSaving(false);
@@ -307,72 +316,6 @@ export default function ItemDetails() {
     );
   }
 
-  const seriesSection = (key, title) => (
-    <Section styleKey={key} title={title}>
-      <Field id={`${key}-rate`} label="Rate (₹)">
-        <input
-          id={`${key}-rate`}
-          type="number"
-          min="0"
-          step="0.01"
-          value={series[key].rate}
-          onChange={(e) => setSeriesField(key, "rate", e.target.value)}
-          className={inputClass}
-        />
-      </Field>
-      <Field id={`${key}-video`} label="Video link">
-        <div className="flex gap-2">
-          <input
-            id={`${key}-video`}
-            type="url"
-            placeholder="https://..."
-            value={series[key].video}
-            onChange={(e) => setSeriesField(key, "video", e.target.value)}
-            className={inputClass}
-          />
-          {isHttpUrl(series[key].video) && (
-            <a
-              href={series[key].video.trim()}
-              target="_blank"
-              rel="noreferrer"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-input bg-card text-primary hover:bg-accent"
-              aria-label="Open video link"
-              title="Open video link"
-            >
-              <ExternalLink size={16} aria-hidden="true" />
-            </a>
-          )}
-        </div>
-      </Field>
-      <Field id={`${key}-specs`} label="Technical Specs" className="md:col-span-2">
-        <textarea
-          id={`${key}-specs`}
-          rows={4}
-          value={series[key].technical_specs}
-          onChange={(e) => setSeriesField(key, "technical_specs", e.target.value)}
-          className={textareaClass}
-        />
-      </Field>
-      <Field id={`${key}-remarks`} label="Remarks">
-        <textarea
-          id={`${key}-remarks`}
-          rows={3}
-          value={series[key].remarks}
-          onChange={(e) => setSeriesField(key, "remarks", e.target.value)}
-          className={textareaClass}
-        />
-      </Field>
-      <ImageField
-        id={`${key}-image`}
-        value={series[key].img}
-        preview={series[key].preview}
-        onPick={(file) => pickImage(key, file)}
-        onRemove={() => removeImage(key)}
-        onError={(msg) => showNotification?.(msg, "error")}
-      />
-    </Section>
-  );
-
   return (
     <form onSubmit={handleSave} className="flex flex-1 flex-col min-h-0 gap-4 animate-in fade-in slide-in-from-right-4 duration-200">
       <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -386,7 +329,7 @@ export default function ItemDetails() {
           <ArrowLeft size={16} aria-hidden="true" />
         </button>
         <div className="min-w-0 flex-1">
-          <h2 className="text-base font-semibold text-foreground break-words">{basic.item_name || "Item"}</h2>
+          <h2 className="text-base font-semibold text-foreground break-words">{item.item_name || "Item"}</h2>
           {meta.updated_at && (
             <p className="text-xs text-muted-foreground">
               Last updated {new Date(meta.updated_at).toLocaleString("en-IN")}
@@ -405,40 +348,120 @@ export default function ItemDetails() {
       </div>
 
       <div className="flex flex-col gap-4 overflow-y-auto pb-4">
-        <Section styleKey="basic" title="Basic Details">
-          <Field id="basic-name" label="Item Name *" className="md:col-span-2">
-            <input id="basic-name" required value={basic.item_name} onChange={(e) => setBasicField("item_name", e.target.value)} className={inputClass} />
+        <Section styleKey="item" title="Item Details">
+          <Field id="item-name" label="Item Name *" className="md:col-span-2">
+            <input id="item-name" required value={item.item_name} onChange={(e) => setItemField("item_name", e.target.value)} className={inputClass} />
           </Field>
-          <Field id="basic-code" label="Item Code">
+          <Field id="item-code" label="Item Code">
             <input
-              id="basic-code"
+              id="item-code"
               readOnly
-              value={basic.item_code || "Pending (assigned by Purchase)"}
+              value={item.item_code || "Pending (assigned by Purchase)"}
               className={`${inputClass} bg-muted text-muted-foreground cursor-not-allowed`}
               title="Item Code is assigned by Purchase (PFMS) once this item is used on a purchase indent — it can't be typed here."
             />
           </Field>
-          <Field id="basic-unit" label="Unit">
-            <select id="basic-unit" value={basic.unit} onChange={(e) => setBasicField("unit", e.target.value)} className={inputClass}>
+          <Field id="item-type" label="Type">
+            <select id="item-type" value={item.type} onChange={(e) => setItemField("type", e.target.value)} className={inputClass}>
+              {ITEM_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+            </select>
+          </Field>
+          <Field id="item-unit" label="Unit">
+            <select id="item-unit" value={item.unit} onChange={(e) => setItemField("unit", e.target.value)} className={inputClass}>
               <option value="">Select unit</option>
-              {(basic.unit && !ITEM_UNITS.includes(basic.unit) ? [basic.unit, ...ITEM_UNITS] : ITEM_UNITS).map((u) => (
+              {(item.unit && !ITEM_UNITS.includes(item.unit) ? [item.unit, ...ITEM_UNITS] : ITEM_UNITS).map((u) => (
                 <option key={u} value={u}>{u}</option>
               ))}
             </select>
           </Field>
-          <Field id="basic-rate" label="Rate (₹)">
-            <input id="basic-rate" type="number" min="0" step="0.01" value={basic.rate} onChange={(e) => setBasicField("rate", e.target.value)} className={inputClass} />
+          <Field id="item-rate" label="Rate (₹)">
+            <input id="item-rate" type="number" min="0" step="0.01" value={item.rate} onChange={(e) => setItemField("rate", e.target.value)} className={inputClass} />
           </Field>
-          <Field id="basic-reseller" label="Reseller Rate (₹)">
-            <input id="basic-reseller" type="number" min="0" step="0.01" value={basic.reseller_rate} onChange={(e) => setBasicField("reseller_rate", e.target.value)} className={inputClass} />
+          <Field id="item-reseller" label="Reseller Rate (₹)">
+            <input id="item-reseller" type="number" min="0" step="0.01" value={item.reseller_rate} onChange={(e) => setItemField("reseller_rate", e.target.value)} className={inputClass} />
           </Field>
-          <Field id="basic-specs" label="Technical Specs" className="md:col-span-2">
-            <textarea id="basic-specs" rows={3} value={basic.technical_specs} onChange={(e) => setBasicField("technical_specs", e.target.value)} className={textareaClass} />
+          <Field id="item-video" label="Video link">
+            <div className="flex gap-2">
+              <input
+                id="item-video"
+                type="url"
+                placeholder="https://..."
+                value={item.video}
+                onChange={(e) => setItemField("video", e.target.value)}
+                className={inputClass}
+              />
+              {isHttpUrl(item.video) && (
+                <a
+                  href={item.video.trim()}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-input bg-card text-primary hover:bg-accent"
+                  aria-label="Open video link"
+                  title="Open video link"
+                >
+                  <ExternalLink size={16} aria-hidden="true" />
+                </a>
+              )}
+            </div>
           </Field>
+          <Field id="item-specs" label="Technical Specs" className="md:col-span-2">
+            <textarea id="item-specs" rows={4} value={item.technical_specs} onChange={(e) => setItemField("technical_specs", e.target.value)} className={textareaClass} />
+          </Field>
+          <Field id="item-remarks" label="Remarks">
+            <textarea id="item-remarks" rows={3} value={item.remarks} onChange={(e) => setItemField("remarks", e.target.value)} className={textareaClass} />
+          </Field>
+          <ImageField
+            id="item-image"
+            value={item.img}
+            preview={image.preview}
+            onPick={pickImage}
+            onRemove={removeImage}
+            onError={(msg) => showNotification?.(msg, "error")}
+          />
         </Section>
 
-        {seriesSection("lite", "Lite Series")}
-        {seriesSection("ultra", "UT Series")}
+        {hasCommon && (
+          <Section styleKey="common" title={`Common Item: ${common.common_item_name}`}>
+            <p className="md:col-span-2 text-xs text-muted-foreground">
+              Category, GST % and HSN are shared by every item of this common item
+              {siblings.length > 0 ? ` (this one and ${siblings.length} more)` : ""}. GST % is prefilled on quotations.
+            </p>
+            <Field id="common-category" label="Category">
+              <SearchableDropdown
+                options={
+                  common.item_category && !categoryOptions.some((o) => o.value === common.item_category)
+                    ? [{ value: common.item_category, label: common.item_category }, ...categoryOptions]
+                    : categoryOptions
+                }
+                value={common.item_category}
+                onChange={(v) => setCommonField("item_category", v || "")}
+                placeholder="Select category"
+              />
+            </Field>
+            <Field id="common-gst" label="GST %">
+              <input id="common-gst" type="number" min="0" max="100" step="0.01" value={common.gst_percent} onChange={(e) => setCommonField("gst_percent", e.target.value)} className={inputClass} />
+            </Field>
+            <Field id="common-hsn" label="HSN Code">
+              <input id="common-hsn" value={common.hsn_code} onChange={(e) => setCommonField("hsn_code", e.target.value)} className={inputClass} />
+            </Field>
+            {siblings.length > 0 && (
+              <div className="md:col-span-2 space-y-1.5">
+                <span className="block text-sm font-medium text-foreground">Other items of this common item</span>
+                <ul className="divide-y rounded-md border bg-card text-sm">
+                  {siblings.map((sib) => (
+                    <li key={sib.uuid}>
+                      <Link to={`/master/items/${sib.uuid}`} className="flex items-center gap-2 px-3 py-2 hover:bg-accent">
+                        <span className="flex-1 break-words">{sib.item_name}</span>
+                        <span className="font-mono text-xs text-muted-foreground">{sib.item_code || "No code"}</span>
+                        <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">{ITEM_TYPE_LABEL[sib.type] || sib.type}</span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </Section>
+        )}
       </div>
       {confirmDialog}
     </form>

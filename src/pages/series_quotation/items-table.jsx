@@ -1,10 +1,10 @@
 "use client";
-import { useMemo, useState } from "react";
-import { createPortal } from "react-dom";
+import { useState } from "react";
 import { useCompressedImage, imageCandidates, isHttpUrl } from "./image-service";
 import { PlusIcon, TrashIcon } from "../../components/Icons";
 import { ITEM_UNITS } from "../../utils/itemCatalog";
-import { loadFullItem } from "./item-master-service";
+import ItemSearchMenu from "../../components/ItemSearchMenu";
+import { fetchCommonGroup } from "../../utils/itemSearch";
 import {
   SERIES,
   getSeries,
@@ -15,9 +15,8 @@ import {
   summaryRows,
 } from "./series-utils";
 
-// Fixed widths (px) of the sticky left columns, so each one can offset the next.
+// Fixed width (px) of the sticky S No. column, so the item column can sit after it.
 const W_SNO = 48;
-const W_CODE = 112;
 
 const UNITS = ITEM_UNITS;
 
@@ -80,32 +79,21 @@ const blockArrowKeys = (e) => {
   if (e.key === "ArrowUp" || e.key === "ArrowDown") e.preventDefault();
 };
 
-// Type-ahead picker over the item master (name or code). The list is positioned with
-// `fixed` and mounted on document.body: the sticky table cells each create
-// their own stacking context, so a list left inside its cell is painted
-// BEHIND the sticky cells of the rows below it.
-function SheetItemPicker({ item, sheetItems, disabled, onType, onPick }) {
+// Item picker: searches the DB by common name / item name / code (ItemSearchMenu,
+// 300 ms debounce, limit 50). Picking any item loads its whole common (Lite /
+// UT items) into the row. The list is mounted on document.body: the sticky
+// table cells each create their own stacking context, so a list left inside
+// its cell is painted BEHIND the sticky cells of the rows below it.
+function CommonItemPicker({ item, disabled, onType, onPick }) {
   const [open, setOpen] = useState(false);
   const [rect, setRect] = useState(null);
   const [picking, setPicking] = useState(false);
 
-  const matches = useMemo(() => {
-    const tokens = (item.name || "").toLowerCase().split(/\s+/).filter(Boolean);
-    const list = tokens.length
-      ? sheetItems.filter((s) => {
-          const hay = `${s.name} ${s.code}`.toLowerCase();
-          return tokens.every((t) => hay.includes(t));
-        })
-      : sheetItems;
-    return list.slice(0, 60);
-  }, [item.name, sheetItems]);
-
-  // Selecting loads that item's Lite / Ultra details (one request).
-  const pick = async (entry) => {
+  const pick = async (row) => {
     setOpen(false);
     setPicking(true);
     try {
-      await onPick(entry);
+      await onPick(row);
     } finally {
       setPicking(false);
     }
@@ -118,48 +106,17 @@ function SheetItemPicker({ item, sheetItems, disabled, onType, onPick }) {
         value={item.name}
         onChange={(e) => { onType(e.target.value); setOpen(true); }}
         onFocus={(e) => { setRect(e.currentTarget.getBoundingClientRect()); setOpen(true); }}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") setOpen(false);
-          if (e.key === "Enter" && open && matches.length > 0) { e.preventDefault(); pick(matches[0]); }
-        }}
+        onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}
         className="p-1 w-full rounded-md border border-gray-300 focus:border-primary focus:outline-none"
-        placeholder={picking ? "Loading item..." : "Search item by name or code"}
+        placeholder={picking ? "Loading item..." : "Search by common name or code"}
         disabled={disabled || picking}
         autoComplete="off"
         role="combobox"
         aria-expanded={open}
-        aria-label="Item name"
+        aria-label="Item (common name)"
       />
-      {open && rect && createPortal(
-        <>
-          <div className="fixed inset-0 z-[90]" onClick={() => setOpen(false)} aria-hidden="true" />
-          <ul
-            role="listbox"
-            className="fixed z-[100] max-h-72 w-[26rem] overflow-y-auto rounded-md border border-gray-300 bg-white shadow-lg"
-            style={{
-              left: Math.min(rect.left, window.innerWidth - 420),
-              top: rect.bottom + 4 + 288 > window.innerHeight ? Math.max(8, rect.top - 292) : rect.bottom + 4,
-            }}
-          >
-            {matches.length === 0 && (
-              <li className="px-3 py-2 text-sm text-gray-500">No matching item in the item master</li>
-            )}
-            {matches.map((s) => (
-              <li key={s.uuid}>
-                <button
-                  type="button"
-                  role="option"
-                  onClick={() => pick(s)}
-                  className="block w-full px-3 py-2 text-left hover:bg-primary/5 focus:bg-primary/5 focus:outline-none"
-                >
-                  <span className="block text-sm text-gray-900">{s.name}</span>
-                  {s.code && <span className="block text-xs font-mono text-gray-500">{s.code}</span>}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>,
-        document.body
+      {open && rect && (
+        <ItemSearchMenu query={item.name} anchorRect={rect} onSelect={pick} onClose={() => setOpen(false)} />
       )}
     </div>
   );
@@ -169,10 +126,7 @@ const ItemsTable = ({
   quotationData,
   handleItemChange,
   handleSeriesChange,
-  handleSeriesSelectAll,
-  handleApplySheetItem,
-  itemMaster = { items: [], loading: false, error: null, reload: () => {} },
-  lookupCode = () => "",
+  handleApplyCommonGroup,
   handleAddItem,
   specialDiscount,
   setSpecialDiscount,
@@ -181,6 +135,7 @@ const ItemsTable = ({
   isLoading,
   hiddenColumns,
   setHiddenColumns,
+  leadNob,
 }) => {
   const hide = (key) => Boolean(hiddenColumns?.[key]);
   const hideCode = hide("hideCode");
@@ -204,8 +159,10 @@ const ItemsTable = ({
   const packagingItem = items.find(isPackagingItem);
   const freightItem = items.find(isFreightItem);
 
-  // Series columns actually shown (checkbox is always shown).
+  // Series columns actually shown. "item" (that series' own item name + code)
+  // is always shown so the two sections are easy to tell apart.
   const seriesCols = [
+    "item",
     !hideSpec && "spec",
     !hideRate && "rate",
     !hideDisc && "disc",
@@ -215,13 +172,13 @@ const ItemsTable = ({
     !hideImage && "image",
     !hideVideo && "video",
   ].filter(Boolean);
-  const bandSpan = seriesCols.length + 1;
-  const leadingCols = 1 + (hideCode ? 0 : 1) + (hideName ? 0 : 1) + (hideGST ? 0 : 1) + (hideQty ? 0 : 1) + (hideUnits ? 0 : 1);
+  const bandSpan = seriesCols.length;
+  const leadingCols = 1 + (hideName ? 0 : 1) + (hideGST ? 0 : 1) + (hideQty ? 0 : 1) + (hideUnits ? 0 : 1);
   const totalCols = leadingCols + bandSpan * 2 + 1;
 
   const fieldOptions = [
-    { key: "hideCode", label: "Code" },
-    { key: "hideProductName", label: "Item Name" },
+    { key: "hideCode", label: "Item Code" },
+    { key: "hideProductName", label: "Common Item" },
     { key: "hideGST", label: "GST %" },
     { key: "hideQty", label: "Qty." },
     { key: "hideUnits", label: "Units" },
@@ -245,7 +202,6 @@ const ItemsTable = ({
     { key: "hideGrandTotal", label: "Grand Total" },
   ];
 
-  const taxableAmount = Math.max(0, quotationData.subtotal || 0);
   // Comparison footer: totals as if EVERY item were taken in each series.
   const summaryOptions = { isIGST: Boolean(quotationData.isIGST), specialDiscount };
   const rowsBySeries = Object.fromEntries(
@@ -254,22 +210,6 @@ const ItemsTable = ({
   const footerIds = ["subtotal", "flat", "igst", "cgst", "sgst", "special", "grand"].filter((id) =>
     SERIES.some(({ key }) => rowsBySeries[key].some((r) => r.id === id))
   );
-
-  // % discount in rupees, over what the customer selected.
-  const percentDiscountTotal = items.reduce((sum, item) => {
-    if (isSimpleItem(item)) {
-      return sum + Number(item.qty || 0) * Number(item.rate || 0) * (Number(item.discount || 0) / 100);
-    }
-    return (
-      sum +
-      SERIES.reduce((acc, { key }) => {
-        const s = getSeries(item, key);
-        return s.selected ? acc + Number(s.qty || 0) * Number(s.rate || 0) * (Number(s.discount || 0) / 100) : acc;
-      }, 0)
-    );
-  }, 0);
-
-  const allSelected = (key) => normalItems.length > 0 && normalItems.every((i) => getSeries(i, key).selected);
 
   const removeItem = (id) => {
     setQuotationData((prev) => {
@@ -304,12 +244,25 @@ const ItemsTable = ({
     const set = (field, value) => handleSeriesChange(item.id, key, field, value);
     const maxDisc = SERIES.find((x) => x.key === key).maxDiscount;
     const overCap = maxDisc !== null && Number(s.discount) > maxDisc;
-    const cell = `px-2 py-2 align-top ${s.selected ? band.cell : ""}`;
+    const cell = `px-2 py-2 align-top ${band.cell}`;
     const border = (idx) => (idx === 0 ? "border-l border-gray-200" : "");
     const cells = [];
 
     seriesCols.forEach((col, idx) => {
-      if (col === "spec") {
+      if (col === "item") {
+        cells.push(
+          <td key={`${key}-item`} className={`${cell} ${border(idx)}`}>
+            {s.name ? (
+              <div className="w-48">
+                <span className="block text-sm text-gray-900">{s.name}</span>
+                {!hideCode && <span className="block font-mono text-xs text-gray-500">{s.code || "No code"}</span>}
+              </div>
+            ) : (
+              <span className="block w-48 text-xs italic text-gray-400">{Number(s.rate) > 0 ? item.name : "Not offered"}</span>
+            )}
+          </td>
+        );
+      } else if (col === "spec") {
         cells.push(
           <td key={`${key}-spec`} className={`${cell} ${border(idx)}`}>
             <textarea
@@ -419,42 +372,17 @@ const ItemsTable = ({
       }
     });
 
-    cells.push(
-      <td key={`${key}-pick`} className={`${cell} text-center ${seriesCols.length === 0 ? "border-l border-gray-200" : ""}`}>
-        <input
-          type="checkbox"
-          checked={s.selected}
-          onChange={(e) => set("selected", e.target.checked)}
-          className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-2 focus:ring-primary"
-          aria-label={`Customer chose ${SERIES.find((x) => x.key === key).title}, item ${index + 1}`}
-          disabled={isLoading}
-        />
-      </td>
-    );
     return cells;
   };
 
-  // Sticky left columns (S No., Code, Item Name).
-  const stickyLeft = { sno: 0, code: W_SNO, name: W_SNO + (hideCode ? 0 : W_CODE) };
+  // Sticky left columns (S No., common item).
+  const stickyLeft = { sno: 0, name: W_SNO };
 
   const renderLeadingCells = (item, label, { simple = false } = {}) => {
     const bg = simple ? "bg-gray-300" : "bg-white";
     return (
       <>
         <td className={`px-2 py-2 sticky z-10 ${bg} align-top`} style={{ left: stickyLeft.sno, minWidth: W_SNO }}>{label}</td>
-        {!hideCode && (
-          <td className={`px-2 py-2 sticky z-10 ${bg} align-top`} style={{ left: stickyLeft.code, minWidth: W_CODE, maxWidth: W_CODE }}>
-            <input
-              type="text"
-              value={item.code || ""}
-              onChange={(e) => handleItemChange(item.id, "code", e.target.value)}
-              className={`p-1 w-24 rounded-md border ${simple ? "border-gray-500 bg-gray-400 text-gray-800 cursor-not-allowed" : "border-gray-300 focus:border-primary focus:outline-none"}`}
-              disabled={simple || isLoading}
-              autoComplete="off"
-              aria-label="Item code"
-            />
-          </td>
-        )}
         {!hideName && (
           <td
             className={`px-2 py-2 sticky z-10 ${bg} align-top shadow-[2px_0_0_0_rgb(229,231,235)]`}
@@ -469,15 +397,14 @@ const ItemsTable = ({
                 aria-label="Item name"
               />
             ) : (
-              <SheetItemPicker
+              <CommonItemPicker
                 item={item}
-                sheetItems={itemMaster.items}
                 disabled={isLoading}
                 onType={(value) => handleItemChange(item.id, "name", value)}
-                onPick={async (entry) => {
+                onPick={async (picked) => {
                   try {
-                    const full = await loadFullItem(entry);
-                    if (full) handleApplySheetItem(item.id, full, { code: full.code || lookupCode(full.name) });
+                    const group = await fetchCommonGroup(picked.common_uuid);
+                    if (group) handleApplyCommonGroup(item.id, group, { nob: leadNob });
                   } catch (err) {
                     console.error("Error loading item details:", err);
                     alert("Couldn't load this item's details. Please try again.");
@@ -539,7 +466,9 @@ const ItemsTable = ({
     const cells = [];
     seriesCols.forEach((col, idx) => {
       const border = idx === 0 ? "border-l border-gray-400" : "";
-      if (col === "spec") {
+      if (col === "item") {
+        cells.push(<td key="item" className={`${simpleCell} ${border}`} />);
+      } else if (col === "spec") {
         cells.push(
           <td key="spec" className={`${simpleCell} ${border}`}>
             <textarea
@@ -569,7 +498,6 @@ const ItemsTable = ({
       <tr key={item.id} className="bg-gray-300 text-gray-900">
         {renderLeadingCells(item, label, { simple: true })}
         {cells}
-        <td className={`${simpleCell} text-center ${seriesCols.length === 0 ? "border-l border-gray-400" : ""}`}><span className="text-gray-600">—</span></td>
         <td colSpan={bandSpan} className={`${simpleCell} border-l border-gray-400 text-sm italic text-gray-700`}>
           Charged once, on the whole quotation
         </td>
@@ -601,15 +529,8 @@ const ItemsTable = ({
         <div className="flex flex-wrap justify-between items-center gap-2">
           <div>
             <h3 className="text-lg font-medium">Items</h3>
-            <p className="text-xs text-gray-500" role="status">
-              {itemMaster.loading && "Loading items..."}
-              {!itemMaster.loading && !itemMaster.error && `${itemMaster.items.length} items in the item master`}
-              {itemMaster.error && (
-                <span className="text-destructive">
-                  Couldn't load items: {itemMaster.error}{" "}
-                  <button type="button" className="underline" onClick={itemMaster.reload}>Retry</button>
-                </span>
-              )}
+            <p className="text-xs text-gray-500">
+              Search an item by its common name or code: its Lite and Ultra Tough items fill the two sections. Both series are quoted with separate totals.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -673,24 +594,13 @@ const ItemsTable = ({
                     <div className="text-xs font-normal">
                       {[series.note, series.warranty].filter(Boolean).join(" · ")}
                     </div>
-                    <label className="mt-1 inline-flex items-center gap-1.5 text-xs font-normal cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={allSelected(series.key)}
-                        onChange={(e) => handleSeriesSelectAll(series.key, e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-2 focus:ring-primary"
-                        disabled={isLoading || normalItems.length === 0}
-                      />
-                      Customer chose this series for all items
-                    </label>
                   </th>
                 ))}
                 <th className="bg-gray-50 px-2 py-2" />
               </tr>
               <tr className="bg-gray-50 text-xs font-medium text-left text-gray-500 uppercase">
                 <th className="px-2 py-2 sticky z-10 bg-gray-50" style={{ left: stickyLeft.sno, minWidth: W_SNO }}>S No.</th>
-                {!hideCode && <th className="px-2 py-2 sticky z-10 bg-gray-50" style={{ left: stickyLeft.code, minWidth: W_CODE }}>Code</th>}
-                {!hideName && <th className="px-2 py-2 sticky z-10 bg-gray-50 shadow-[2px_0_0_0_rgb(229,231,235)]" style={{ left: stickyLeft.name, minWidth: 240 }}>Item Name</th>}
+                {!hideName && <th className="px-2 py-2 sticky z-10 bg-gray-50 shadow-[2px_0_0_0_rgb(229,231,235)]" style={{ left: stickyLeft.name, minWidth: 240 }}>Common Item</th>}
                 {!hideGST && <th className="px-2 py-2">GST %</th>}
                 {!hideQty && <th className="px-2 py-2">Qty</th>}
                 {!hideUnits && <th className="px-2 py-2">Units</th>}
@@ -701,7 +611,7 @@ const ItemsTable = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200 bg-white">
-              {itemMaster.loading === false && normalItems.length === 0 && (
+              {normalItems.length === 0 && (
                 <tr><td colSpan={totalCols} className="px-4 py-6 text-center text-gray-500">No items yet. Choose Add Item.</td></tr>
               )}
               {normalItems.map((item, index) => (
@@ -724,7 +634,7 @@ const ItemsTable = ({
                 <tr key={id} className={id === "grand" ? "bg-gray-50 font-semibold" : ""}>
                   {rowIdx === 0 && (
                     <td colSpan={leadingCols} rowSpan={footerIds.length} className="px-3 py-2 align-top text-xs text-gray-500">
-                      Comparison of ALL items in each series (chosen or not): amount, tax and grand total.
+                      Totals of each series over all items: amount, tax and grand total.
                     </td>
                   )}
                   {SERIES.map(({ key }) => {
@@ -738,13 +648,13 @@ const ItemsTable = ({
                     const valueIdx = seriesCols.includes("amount") ? seriesCols.indexOf("amount") : k - 1;
                     if (valueIdx < 1) {
                       return (
-                        <td key={key} colSpan={k + 1} className={`px-2 py-1.5 text-right text-xs ${tint}`}>
+                        <td key={key} colSpan={k} className={`px-2 py-1.5 text-right text-xs ${tint}`}>
                           {labelRow.label}: <span className="tabular-nums">{text}</span>
                         </td>
                       );
                     }
                     return (
-                      <FooterBand key={key} labelSpan={valueIdx} trailSpan={k - 1 - valueIdx + 1} label={labelRow.label} text={text} tint={tint} />
+                      <FooterBand key={key} labelSpan={valueIdx} trailSpan={k - 1 - valueIdx} label={labelRow.label} text={text} tint={tint} />
                     );
                   })}
                   <td />
@@ -754,87 +664,30 @@ const ItemsTable = ({
           </table>
         </div>
 
-        {/* Totals */}
+        {/* Special discount (deducted from each series' grand total) + total qty */}
         <div className="flex justify-end">
           <div className="w-full max-w-md rounded-md border border-gray-200 px-4 py-2 text-sm">
-            <p className="pb-1 text-xs text-gray-500">Totals of the series the customer chose</p>
-            <div className="border-t pt-1">
-              {!hide("hideSubtotal") && summaryRow("Subtotal (chosen series)", `₹${money(quotationData.subtotal)}`)}
-              {!hide("hideTotalQty") && summaryRow("Total Qty", items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0))}
-              {!hideFlatDiscTotal(hiddenColumns) && summaryRow("Total Flat Discount", `₹${money(quotationData.totalFlatDiscount)}`)}
-              {!hide("hideTaxableAmount") && summaryRow("Taxable Amount", `₹${money(taxableAmount)}`)}
-
-              {!hide("hideIGST") && quotationData.isIGST && (
-                <>
-                  {Object.entries(quotationData.igstBreakdown || {}).map(([rate, value]) => (
-                    <div key={`igst-${rate}`}>{summaryRow(`IGST (${Number(rate)}%)`, `₹${money(value)}`)}</div>
-                  ))}
-                  {summaryRow("IGST Total", `₹${money(quotationData.igstAmount)}`)}
-                </>
-              )}
-              {!hide("hideCGST") && !quotationData.isIGST && (
-                <>
-                  {Object.entries(quotationData.cgstBreakdown || {}).map(([rate, value]) => (
-                    <div key={`cgst-${rate}`}>{summaryRow(`CGST (${Number(rate)}%)`, `₹${money(value)}`)}</div>
-                  ))}
-                  {summaryRow("CGST Total", `₹${money(quotationData.cgstAmount)}`)}
-                </>
-              )}
-              {!hide("hideSGST") && !quotationData.isIGST && (
-                <>
-                  {Object.entries(quotationData.sgstBreakdown || {}).map(([rate, value]) => (
-                    <div key={`sgst-${rate}`}>{summaryRow(`SGST (${Number(rate)}%)`, `₹${money(value)}`)}</div>
-                  ))}
-                  {summaryRow("SGST Total", `₹${money(quotationData.sgstAmount)}`)}
-                </>
-              )}
-
-              {!hide("hideSpecialDiscount") &&
-                summaryRow("Special Discount", null, {
-                  children: (
-                    <input
-                      type="number"
-                      value={specialDiscount || ""}
-                      onChange={(e) => {
-                        setSpecialDiscount(e.target.value);
-                        handleSpecialDiscountChange(e.target.value);
-                      }}
-                      className="p-1 w-28 rounded-md border border-gray-300 no-spinner text-right"
-                      onWheel={(e) => e.target.blur()}
-                      onKeyDown={blockArrowKeys}
-                      step="0.01"
-                      min="0"
-                      disabled={isLoading}
-                      aria-label="Special discount"
-                    />
-                  ),
-                })}
-              {!hide("hideTotalDiscount") &&
-                summaryRow(
-                  "Total Discount",
-                  `₹${money(percentDiscountTotal + Number(quotationData.totalFlatDiscount || 0) + (Number(specialDiscount) || 0))}`
-                )}
-              {!hide("hideGrandTotal") &&
-                summaryRow(
-                  "Grand Total",
-                  `₹${money(
-                    Math.max(
-                      0,
-                      Number(quotationData.subtotal || 0) +
-                        Number(quotationData.cgstAmount || 0) +
-                        Number(quotationData.sgstAmount || 0) +
-                        Number(quotationData.igstAmount || 0) -
-                        (Number(specialDiscount) || 0)
-                    )
-                  )}`,
-                  { bold: true }
-                )}
-            </div>
-            {normalItems.length > 0 && normalItems.every((i) => !SERIES.some(({ key }) => getSeries(i, key).selected)) && (
-              <p className="mt-2 text-xs text-[#B45309]">
-                No series is chosen yet. Tick the series the customer picked for each item to include it in the total.
-              </p>
-            )}
+            {!hide("hideTotalQty") && summaryRow("Total Qty", items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0))}
+            {!hide("hideSpecialDiscount") &&
+              summaryRow("Special Discount (each series)", null, {
+                children: (
+                  <input
+                    type="number"
+                    value={specialDiscount || ""}
+                    onChange={(e) => {
+                      setSpecialDiscount(e.target.value);
+                      handleSpecialDiscountChange(e.target.value);
+                    }}
+                    className="p-1 w-28 rounded-md border border-gray-300 no-spinner text-right"
+                    onWheel={(e) => e.target.blur()}
+                    onKeyDown={blockArrowKeys}
+                    step="0.01"
+                    min="0"
+                    disabled={isLoading}
+                    aria-label="Special discount"
+                  />
+                ),
+              })}
           </div>
         </div>
       </div>
@@ -842,17 +695,15 @@ const ItemsTable = ({
   );
 };
 
-const hideFlatDiscTotal = (hiddenColumns) => Boolean(hiddenColumns?.hideTotalFlatDisc);
-
-// One series' label + value cells of a comparison footer row (value sits under
-// the band's last column, the Chosen column stays empty).
+// One series' label + value cells of a totals footer row (value sits under
+// the Amount column, or the band's last column).
 function FooterBand({ labelSpan, trailSpan, label, text, tint }) {
   const flat = tint.replace("border-l border-gray-200 ", "");
   return (
     <>
       <td colSpan={labelSpan} className={`px-2 py-1.5 text-right text-xs text-gray-600 ${tint}`}>{label}</td>
       <td className={`px-2 py-1.5 text-xs tabular-nums ${flat}`}>{text}</td>
-      <td colSpan={trailSpan} className={flat} />
+      {trailSpan > 0 && <td colSpan={trailSpan} className={flat} />}
     </>
   );
 }
@@ -887,7 +738,7 @@ function ImageCell({ link, onChange, disabled, label }) {
 
 // Column headers of one series band.
 function HeaderSet({ seriesKey, cols }) {
-  const labels = { spec: "Technical Spec", rate: "Rate", disc: "Disc %", flat: "Flat Disc", amount: "Amount", remarks: "Remarks", image: "Image", video: "Video" };
+  const labels = { item: "Item / Code", spec: "Technical Spec", rate: "Rate", disc: "Disc %", flat: "Flat Disc", amount: "Amount", remarks: "Remarks", image: "Image", video: "Video" };
   return (
     <>
       {cols.map((col, idx) => (
@@ -895,7 +746,6 @@ function HeaderSet({ seriesKey, cols }) {
           {labels[col]}
         </th>
       ))}
-      <th className={`px-2 py-2 text-center ${cols.length === 0 ? "border-l border-gray-200" : ""} ${BAND[seriesKey].head}`}>Chosen</th>
     </>
   );
 }

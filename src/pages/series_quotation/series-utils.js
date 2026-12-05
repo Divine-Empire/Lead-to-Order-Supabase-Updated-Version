@@ -1,21 +1,30 @@
 // Shared model + maths for the two-series (Lite Plus / Ultra Tough) quotation.
 //
-// A normal item has ONE common `qty` and a `series: { lite, ultra }` pair; each
-// series block holds its own spec / rate / discounts / amount / remarks plus a
-// `selected` flag. The customer takes either Lite Plus OR Ultra Tough for an
-// item (never both), so only one series per item can be selected.
+// A normal row is ONE common item (lto_item_commons, e.g. "CUBE MOULD-150MM")
+// with one common `qty` and a `series: { lite, ultra }` pair. Each series block
+// is its OWN item from lto_items (own name + code, e.g. "... LITE" / "... UT")
+// with its own spec / rate / discounts / amount / remarks / image / video.
+// Both series are quoted (no "chosen" series any more): the quotation shows a
+// separate total for each series, and both are saved (two rows per item).
 //
-// The flat fields the rest of the app reads (`amount`, `flatDiscount`) are
-// DERIVED from the selected series, so subtotal / tax / grand total keep
-// working unchanged. Freight and Packaging & Forwarding stay "simple" items
-// (no series): they use the flat qty / rate / discount / amount fields.
+// The flat fields the rest of the app reads (`amount`, `flatDiscount`) follow
+// the Lite block (or the UT block when the item has no Lite offer); they only
+// feed the single grand_total stored on lto_make_quotations.
+// Freight and Packaging & Forwarding stay "simple" items (no series): they use
+// the flat qty / rate / discount / amount fields and count in both totals.
+import { pickSeriesVariants, rateForNob } from "../../utils/itemSearch";
 
 export const SERIES = [
-  { key: "lite", title: "LITE PLUS SERIES", note: "Max 10% Discount", warranty: "6 months warranty", maxDiscount: 10 },
-  { key: "ultra", title: "ULTRA TOUGH SERIES", note: "", warranty: "1 Year warranty", maxDiscount: null },
+  { key: "lite", title: "LITE PLUS SERIES", note: "Max 10% Discount", warranty: "6 months warranty", maxDiscount: 10, type: "lite_series" },
+  { key: "ultra", title: "ULTRA TOUGH SERIES", note: "", warranty: "1 Year warranty", maxDiscount: null, type: "ut_series" },
 ];
 
+export const SERIES_TYPE = { lite: "lite_series", ultra: "ut_series" };
+
 export const emptySeries = () => ({
+  itemUuid: "", // lto_items.uuid of this series' item
+  code: "", // that item's code
+  name: "", // that item's name
   spec: "",
   remarks: "",
   image: "", // image link (item master)
@@ -24,7 +33,6 @@ export const emptySeries = () => ({
   discount: 0,
   flatDiscount: 0,
   amount: 0,
-  selected: false,
 });
 
 const num = (v) => Number(v) || 0;
@@ -41,91 +49,76 @@ export const isPackagingItem = (item) =>
   (item?.name || "").trim().toUpperCase() === "PACKAGING AND FORWARDING";
 export const isSimpleItem = (item) => isFreightItem(item) || isPackagingItem(item);
 
-// Series block of an item. Items without `series` (e.g. a revision loaded from
-// the database, which only has flat fields) are shown as a selected Lite row.
+// A series block "is offered" when it has an item or a rate.
+export const hasSeries = (block) => Boolean(block && (block.name || num(block.rate) > 0));
+
 export const getSeries = (item, key) => {
   if (item?.series?.[key]) {
     const block = { ...emptySeries(), ...item.series[key] };
     block.amount = calcSeriesAmount(item.qty, block);
     return block;
   }
-  const savedKey = item?.seriesType === "ut_series" ? "ultra" : "lite";
-  if (key === savedKey && item && !isSimpleItem(item) && num(item.rate) > 0) {
-    return {
-      ...emptySeries(),
-      spec: item.description || "",
-      remarks: item.remarks || "",
-      rate: item.rate,
-      discount: item.discount,
-      flatDiscount: item.flatDiscount,
-      amount: item.amount,
-      selected: true,
-    };
-  }
   return emptySeries();
 };
 
-// Writes the derived flat fields from the selected series (simple items are
-// returned untouched).
+// Writes the derived flat fields (simple items are returned untouched).
 export const withDerived = (item) => {
   if (isSimpleItem(item)) return item;
   const lite = getSeries(item, "lite");
   const ultra = getSeries(item, "ultra");
-  const chosen = [lite, ultra].find((s) => s.selected);
+  const primary = hasSeries(lite) ? lite : ultra;
   return {
     ...item,
     series: { lite, ultra },
-    amount: chosen ? num(chosen.amount) : 0,
-    flatDiscount: chosen ? num(chosen.flatDiscount) : 0,
+    amount: num(primary.amount),
+    flatDiscount: num(primary.flatDiscount),
   };
 };
 
 export const updateSeriesField = (item, key, field, value) => {
   const other = key === "lite" ? "ultra" : "lite";
   const next = { ...getSeries(item, key), [field]: value };
-  let otherBlock = getSeries(item, other);
-  if (field === "selected" && value) otherBlock = { ...otherBlock, selected: false }; // either one, never both
   if (["rate", "discount", "flatDiscount"].includes(field)) next.amount = calcSeriesAmount(item.qty, next);
-  return withDerived({ ...item, series: { [key]: next, [other]: otherBlock } });
+  return withDerived({ ...item, series: { [key]: next, [other]: getSeries(item, other) } });
 };
 
 // Common qty changed: both series amounts follow it.
 export const updateItemQty = (item, qty) => withDerived({ ...item, qty });
 
-// Fill a row from an item master item ({ name, code, unit, lite, ultra } --
-// see utils/itemCatalog.js). Both series are pre-filled with the item's spec /
-// rate / remarks / image / video; a series with no rate is "not offered".
-// GST stays whatever the user picked on the row. Nothing is selected by default.
-export const applySheetItemToRow = (row, sheetItem, { code, qty } = {}) => {
-  const nextQty = qty ?? (num(row.qty) > 0 ? row.qty : 1);
-  const build = (s) => {
-    const block = {
-      ...emptySeries(),
-      spec: s.spec || "",
-      remarks: s.remarks || "",
-      image: s.image || "",
-      video: s.video || "",
-      rate: num(s.rate),
-    };
-    block.amount = calcSeriesAmount(nextQty, block);
-    return block;
+// One series block from an lto_items row (see utils/itemSearch.js).
+const blockFromItem = (it, qty, nob) => {
+  if (!it) return emptySeries();
+  const block = {
+    ...emptySeries(),
+    itemUuid: it.uuid || "",
+    code: it.item_code || "",
+    name: it.item_name || "",
+    spec: it.technical_specs || "",
+    remarks: it.remarks || "",
+    image: it.img || "",
+    video: it.video || "",
+    rate: rateForNob(it, nob),
   };
-  return withDerived({
-    ...row,
-    name: sheetItem.name,
-    code: code ?? sheetItem.code ?? row.code ?? "",
-    gst: row.gst ?? 18,
-    units: sheetItem.unit || row.units || "Nos",
-    qty: nextQty,
-    series: { lite: build(sheetItem.lite), ultra: build(sheetItem.ultra) },
-  });
+  block.amount = calcSeriesAmount(qty, block);
+  return block;
 };
 
-// Case-insensitive lookup of an item by name.
-export const findSheetItem = (sheetItems, name) => {
-  const key = (name || "").toLowerCase().trim();
-  if (!key) return null;
-  return (sheetItems || []).find((it) => it.name.toLowerCase().trim() === key) || null;
+// Fill a row from a common group ({ common_item_name, gst_percent, items }).
+// Lite = the Lite item (or the Basic item when there is no Lite); UT = the UT
+// item (empty when there is none). Rate = reseller rate for a RESELLER lead.
+export const applyCommonGroupToRow = (row, group, { qty, nob } = {}) => {
+  const nextQty = qty ?? (num(row.qty) > 0 ? row.qty : 1);
+  const { lite, ultra } = pickSeriesVariants(group);
+  return withDerived({
+    ...row,
+    name: group.common_item_name || lite?.item_name || ultra?.item_name || row.name,
+    code: "",
+    commonUuid: group.common_uuid || null,
+    gst: group.gst_percent ?? row.gst ?? 18,
+    units: lite?.unit || ultra?.unit || row.units || "Nos",
+    qty: nextQty,
+    series: { lite: blockFromItem(lite, nextQty, nob), ultra: blockFromItem(ultra, nextQty, nob) },
+  });
 };
 
 export const newSeriesItem = (id) => ({
@@ -143,8 +136,8 @@ export const newSeriesItem = (id) => ({
   series: { lite: emptySeries(), ultra: emptySeries() },
 });
 
-// Carry the user's discount / flat discount / selection from an existing row
-// onto a freshly built one (same item re-filled), recomputing the amounts.
+// Carry the user's discount / flat discount from an existing row onto a freshly
+// built one (same item re-filled), recomputing the amounts.
 export const mergeSeriesSettings = (row, existing) => {
   if (!existing?.series || isSimpleItem(row)) return row;
   const merged = {};
@@ -153,29 +146,78 @@ export const mergeSeriesSettings = (row, existing) => {
     const block = { ...getSeries(row, key) };
     block.discount = num(prev.discount);
     block.flatDiscount = num(prev.flatDiscount);
-    block.selected = Boolean(prev.selected);
     block.amount = calcSeriesAmount(row.qty, block);
     merged[key] = block;
   });
-  if (merged.lite.selected && merged.ultra.selected) merged.ultra.selected = false;
   return withDerived({ ...row, series: merged });
 };
 
-// A row for an item name coming from a lead / enquiry: matched against the
-// item master (both series pre-filled, common qty = enquiry qty); an item
-// that isn't in the item master becomes a manual row.
-export const buildRowFromName = ({ id, name, qty, code, sheetItems }) => {
-  const base = { ...newSeriesItem(id), name, code: code || "", qty: qty || 1 };
-  const sheetItem = findSheetItem(sheetItems, name);
-  if (sheetItem) return applySheetItemToRow(base, sheetItem, { code, qty: qty || 1 });
+// A row for an item name coming from a lead / enquiry, filled from its common
+// group when the name is in the item master; otherwise a manual row.
+export const buildRowFromName = ({ id, name, qty, group, nob }) => {
+  const base = { ...newSeriesItem(id), name, qty: qty || 1 };
+  if (group) return applyCommonGroupToRow(base, group, { qty: qty || 1, nob });
   return withDerived(base);
 };
 
-// ---- Per-series comparison summary (ALL items, selected or not) -----------
-// Amount / tax / grand total as if the customer took this series for every
-// item. Freight and Packaging apply in both. Amounts already have each item's
-// % and flat discount taken off, so the flat discount is shown for
-// information and is NOT deducted a second time.
+// ---- Save / load ------------------------------------------------------------
+// lto_make_quotation_items rows for one quotation item. A normal item gives one
+// row per offered series (Lite, UT) with that series' own item name / code,
+// linked by series_group so a revision can put them back on one row.
+export const toItemRows = (it, groupNo) => {
+  if (isSimpleItem(it)) {
+    return [{
+      item_code: it.code || null, item_name: it.name || "Item", technical_specs: it.description || null,
+      remarks: null, type: "basic", quantity: num(it.qty), unit: it.units || "Nos",
+      rate: num(it.rate), gst_percent: num(it.gst), discount: num(it.discount),
+      flat_discount: num(it.flatDiscount), amount: num(it.amount), is_freight: Boolean(it.isFreight),
+      series_group: null,
+    }];
+  }
+  return SERIES.map(({ key, type }) => {
+    const s = getSeries(it, key);
+    if (!hasSeries(s)) return null;
+    return {
+      item_code: s.code || it.code || null, item_name: s.name || it.name || "Item", technical_specs: s.spec || null,
+      remarks: s.remarks || null, type, quantity: num(it.qty), unit: it.units || "Nos",
+      rate: num(s.rate), gst_percent: num(it.gst), discount: num(s.discount),
+      flat_discount: num(s.flatDiscount), amount: num(s.amount), is_freight: false,
+      series_group: groupNo,
+    };
+  }).filter(Boolean);
+};
+
+// Loaded quotation items (utils/quotationDataLoader.js, one per saved row) ->
+// form rows: rows sharing a series_group become one item with both series;
+// a row without a group (older quotations) is its own item.
+export const mergeSavedSeriesRows = (loaded) => {
+  const out = [];
+  const byGroup = new Map();
+  (loaded || []).forEach((r) => {
+    if (isSimpleItem(r)) { out.push(r); return; }
+    const key = r.seriesType === "ut_series" ? "ultra" : "lite";
+    const block = {
+      ...emptySeries(),
+      code: r.code || "", name: r.name || "", spec: r.description || "", remarks: r.remarks || "",
+      rate: num(r.rate), discount: num(r.discount), flatDiscount: num(r.flatDiscount),
+    };
+    const grouped = r.seriesGroup !== null && r.seriesGroup !== undefined;
+    let row = grouped ? byGroup.get(r.seriesGroup) : null;
+    if (!row) {
+      row = { ...newSeriesItem(r.id), name: r.name, qty: r.qty, units: r.units, gst: r.gst };
+      out.push(row);
+      if (grouped) byGroup.set(r.seriesGroup, row);
+    }
+    row.series = { ...row.series, [key]: block };
+  });
+  return out.map((r, i) => (isSimpleItem(r) ? { ...r, id: i + 1 } : withDerived({ ...r, id: i + 1 })));
+};
+
+// ---- Per-series summary -----------------------------------------------------
+// Amount / tax / grand total of one series over every item (an item with no
+// offer in this series adds 0). Freight and Packaging apply in both. Amounts
+// already have each item's % and flat discount taken off, so the flat discount
+// is shown for information and is NOT deducted a second time.
 export const computeSeriesSummary = (items, key, { isIGST = false, specialDiscount = 0 } = {}) => {
   let subtotal = 0;
   let flat = 0;

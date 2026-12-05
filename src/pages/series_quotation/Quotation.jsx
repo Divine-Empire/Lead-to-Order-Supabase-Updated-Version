@@ -16,34 +16,14 @@ import { loadQuotationDataByNumber } from "../../utils/quotationDataLoader";
 import { putPackagingAndFreightLast } from "../../utils/quotationItemsOrder";
 import ModalAlert from "../../components/ModalAlert";
 import LoadingSpinner from "../../components/LoadingSpinner";
-import { SERIES, getSeries, isSimpleItem } from "./series-utils";
+import { toItemRows, mergeSavedSeriesRows } from "./series-utils";
+import PdfColumnPicker from "./PdfColumnPicker";
+import { DEFAULT_PDF_COLUMNS } from "./pdf-columns";
 
-const SERIES_TYPE = { lite: "lite_series", ultra: "ut_series" };
-
-// One lto_make_quotation_items row per item. Normal items are saved as the
-// series the customer chose (type + that series' spec / remarks / rate /
-// discounts, so a revision can show exactly what was quoted); items with no
-// chosen series are not part of the quotation. Freight and Packaging are
-// plain 'basic' rows.
-const toItemRow = (it) => {
-  if (isSimpleItem(it)) {
-    return {
-      item_code: it.code || null, item_name: it.name || "Item", technical_specs: it.description || null,
-      remarks: null, type: "basic", quantity: Number(it.qty) || 0, unit: it.units || "Nos",
-      rate: Number(it.rate) || 0, gst_percent: Number(it.gst) || 0, discount: Number(it.discount) || 0,
-      flat_discount: Number(it.flatDiscount) || 0, amount: Number(it.amount) || 0, is_freight: Boolean(it.isFreight),
-    };
-  }
-  const key = SERIES.map((s) => s.key).find((k) => getSeries(it, k).selected);
-  if (!key) return null;
-  const s = getSeries(it, key);
-  return {
-    item_code: it.code || null, item_name: it.name || "Item", technical_specs: s.spec || null,
-    remarks: s.remarks || null, type: SERIES_TYPE[key], quantity: Number(it.qty) || 0, unit: it.units || "Nos",
-    rate: Number(s.rate) || 0, gst_percent: Number(it.gst) || 0, discount: Number(s.discount) || 0,
-    flat_discount: Number(s.flatDiscount) || 0, amount: Number(s.amount) || 0, is_freight: false,
-  };
-};
+// lto_make_quotation_items rows: a normal item is saved as one row per offered
+// series (Lite, UT), each with that series' own item name / code / spec / rate,
+// linked by series_group; Freight and Packaging are plain 'basic' rows.
+// See series-utils.js (toItemRows / mergeSavedSeriesRows).
 
 function Quotation() {
   const [activeTab, setActiveTab] = useState("edit");
@@ -75,6 +55,7 @@ function Quotation() {
     hideFlatDisc: true,
     hideTotalFlatDisc: false,
     hideSpecialDiscount: false,
+    pdfColumns: DEFAULT_PDF_COLUMNS, // columns printed in the preview + PDF (max 5 series columns, see pdf-columns.js)
   };
   const [hiddenColumns, setHiddenColumns] = useState(DEFAULT_HIDDEN_COLUMNS);
 
@@ -144,8 +125,7 @@ function Quotation() {
     handleInputChange,
     handleItemChange,
     handleSeriesChange,
-    handleSeriesSelectAll,
-    handleApplySheetItem,
+    handleApplyCommonGroup,
     handleFlatDiscountChange,
     handleSpecialDiscountChange,
     handleAddItem,
@@ -338,7 +318,7 @@ function Quotation() {
       handleSpecialDiscountChangeWrapper(loadedSpecialDiscount);
       handleInputChange("consignorState", loadedQuotationData.consignorState);
       handleInputChange("consigneeState", loadedQuotationData.consigneeState);
-      handleInputChange("items", items);
+      handleInputChange("items", mergeSavedSeriesRows(items));
     } catch (error) {
       console.error("Error fetching quotation data:", error);
       showPopup("error", "Could not load quotation", "Failed to load the quotation data. Please try again.");
@@ -649,8 +629,7 @@ function Quotation() {
       if (authoritativeQuotationId) {
         const itemsPayload = putPackagingAndFreightLast(quotationData.items || [])
           .filter((it) => it && (it.name || it.code || Number(it.amount) > 0))
-          .map(toItemRow)
-          .filter(Boolean)
+          .flatMap((it, groupNo) => toItemRows(it, groupNo))
           .map((row, index) => ({
             quotation_id: authoritativeQuotationId,
             quotation_no: authoritativeQuotationNo,
@@ -786,6 +765,9 @@ function Quotation() {
             >
               Preview
             </button>
+            <div className="ml-auto flex items-center px-2">
+              <PdfColumnPicker hiddenColumns={hiddenColumns} setHiddenColumns={setHiddenColumns} />
+            </div>
           </div>
         </div>
 
@@ -796,8 +778,7 @@ function Quotation() {
               handleInputChange={handleInputChange}
               handleItemChange={handleItemChange}
               handleSeriesChange={handleSeriesChange}
-              handleSeriesSelectAll={handleSeriesSelectAll}
-              handleApplySheetItem={handleApplySheetItem}
+              handleApplyCommonGroup={handleApplyCommonGroup}
               handleFlatDiscountChange={handleFlatDiscountChange}
               handleAddItem={handleAddItem}
               handleNoteChange={handleNoteChange}
