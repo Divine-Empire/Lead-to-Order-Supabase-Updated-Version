@@ -292,7 +292,7 @@ const QuotationPreview = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-4 gap-4 py-3 text-sm border-b border-[#dddddd]">
+        <div className="grid grid-cols-2 gap-x-4 gap-y-3 py-3 text-sm border-b border-[#dddddd]">
           <div>
             <h3 className="mb-1 font-bold">Consignor Details</h3>
             <p>DIVINE EMPIRE INDIA( PVT. LTD. )</p>

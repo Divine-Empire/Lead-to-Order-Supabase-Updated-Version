@@ -209,15 +209,19 @@ const styles = StyleSheet.create({
     textAlign: "right",
   },
   detailsSection: {
-    flexDirection: "row",
+    flexDirection: "column",
     marginBottom: 10,
     paddingBottom: 8,
     borderBottomWidth: 1,
     borderBottomColor: "#dddddd",
     borderBottomStyle: "solid",
   },
+  detailsRow: {
+    flexDirection: "row",
+    marginBottom: 8,
+  },
   detailsColumn: {
-    width: "25%",
+    width: "50%",
     paddingRight: 10,
   },
   detailsTitle: {
@@ -695,6 +699,8 @@ const QuotationPDFDocument = ({
 
           {/* Details Section */}
           <View style={styles.detailsSection} wrap={false}>
+            {/* Row 1: Consignor + Consignee */}
+            <View style={styles.detailsRow}>
             <View style={styles.detailsColumn}>
               <Text style={styles.detailsTitle}>Consignor Details</Text>
               <Text style={styles.detailsText}>
@@ -742,8 +748,10 @@ const QuotationPDFDocument = ({
                 State Code: {quotationData.consigneeStateCode || " "}
               </Text>
             </View>
+            </View>
 
-          {/* Bill To & Ship To share the row above (landscape has room for four columns) */}
+            {/* Row 2: Bill To + Ship To */}
+            <View style={[styles.detailsRow, { marginBottom: 0 }]}>
             <View style={styles.detailsColumn}>
               <Text style={styles.detailsTitle}>Bill To</Text>
               <Text style={styles.detailsText}>{quotationData.consigneeAddress || " "}</Text>
@@ -751,6 +759,7 @@ const QuotationPDFDocument = ({
             <View style={styles.detailsColumn}>
               <Text style={styles.detailsTitle}>Ship To</Text>
               <Text style={styles.detailsText}>{quotationData.shipTo || " "}</Text>
+            </View>
             </View>
           </View>
 
