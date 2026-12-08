@@ -1,6 +1,6 @@
 import supabase from "./supabase";
 
-// Recomputes lto_client_master.already_in_tracker + is_newly_converted for a
+// Recomputes lto_client_master.already_in_tracker for a
 // single company from the CURRENT real state of its enquiries/leads/
 // trackers, and writes the result. Call this for a company_name any time an
 // enquiry or lead belonging to it is created, or its company_name is
@@ -68,13 +68,10 @@ export async function recomputeAlreadyInTracker(companyName) {
   events.sort((a, b) => b.ts - a.ts);
   const latest = events[0];
   const alreadyInTracker = latest ? latest.label : null;
-  // Only "newly converted" if the latest event is a conversion AND nothing
-  // (another lead/enquiry) has happened for this company since.
-  const isNewlyConverted = !!(latest?.isConversion && !events.some((ev) => ev.ts > latest.ts));
 
   const { error: updateErr } = await supabase
     .from("lto_client_master")
-    .update({ already_in_tracker: alreadyInTracker, is_newly_converted: isNewlyConverted })
+    .update({ already_in_tracker: alreadyInTracker })
     .ilike("company_name", name);
   if (updateErr) {
     console.error("recomputeAlreadyInTracker: failed to update client_master for", name, updateErr);

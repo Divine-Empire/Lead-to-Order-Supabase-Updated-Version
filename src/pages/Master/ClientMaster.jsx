@@ -43,7 +43,7 @@ function ClientMaster() {
   const [showColumnToggle, setShowColumnToggle] = useState(false);
   const columnToggleRef = useRef(null);
   const [hiddenColumns, setHiddenColumns] = useState([]);
-  const [activeTab, setActiveTab] = useState("converted"); // "converted" | "unconverted" | "new"
+  const [activeTab, setActiveTab] = useState("existing"); // "existing" | "new" | "lost" -- maps to client_type
 
   // "More Filters" popover -- Relevance / Already In Tracker / Status used to
   // each sit in the toolbar as their own <select>, which is what made the
@@ -89,7 +89,7 @@ function ClientMaster() {
   // "open" (Call-Tracker/Enquiry Tracker/Make Quotation/.. -- still active) |
   // "safe" (none OR order_received -- clear to start a fresh lead/enquiry)
   const [trackerStatusFilter, setTrackerStatusFilter] = useState("all");
-  // "all" | "new" (converted, no follow-up lead/enquiry since) | "followed"
+  // "all" | "new" (Existing client with exactly 1 order) | "repeat" (2+ orders)
   const [newStatusFilter, setNewStatusFilter] = useState("all");
   const moreFiltersActiveCount = [trackerStatusFilter, newStatusFilter].filter((v) => v !== "all").length;
 
@@ -97,9 +97,9 @@ function ClientMaster() {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(20);
   const [totalResults, setTotalResults] = useState(0);
-  const [convertedCount, setConvertedCount] = useState(0);
-  const [unconvertedCount, setUnconvertedCount] = useState(0);
+  const [existingCount, setExistingCount] = useState(0);
   const [newCount, setNewCount] = useState(0);
+  const [lostCount, setLostCount] = useState(0);
 
   // Debounce search input so we don't fire a query per keystroke
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -208,8 +208,8 @@ function ClientMaster() {
         .not("already_in_tracker", "ilike", "Order Received%")
         .not("already_in_tracker", "ilike", "Order Lost%");
     }
-    if (newStatusFilter === "new") q = q.eq("is_newly_converted", true);
-    if (newStatusFilter === "followed") q = q.eq("is_newly_converted", false);
+    if (newStatusFilter === "new") q = q.eq("total_orders", 1);
+    if (newStatusFilter === "repeat") q = q.gte("total_orders", 2);
     // Role-based access: non-admin (USER) accounts only ever see clients
     // assigned to their own SC name (plus any delegated alternate access).
     if (!isAdmin()) {
@@ -218,24 +218,12 @@ function ClientMaster() {
     return q;
   };
 
-  // "new" and "unconverted" both start from "no client_code" and then split
-  // on has_open_work (computed by the lto_client_master_with_status view --
-  // see Database/04_client_master_open_work_view.sql): Unconverted is still
-  // actively being worked (an open lead/enquiry exists), New has nothing
-  // open right now and is safe to re-contact without colliding with active
-  // work.
-  const applyTabFilter = (query, tab) => {
-    if (tab === "converted") {
-      return query.not("client_code", "is", null).neq("client_code", "");
-    }
-    const noCode = query.or("client_code.is.null,client_code.eq.");
-    // Unconverted = open work, or a fresh manual add that has never had any
-    // lead/enquiry; Lost = had work before, nothing open now
-    // (Database/15_client_master_manual_add_unconverted.sql).
-    return tab === "unconverted"
-      ? noCode.or("has_open_work.eq.true,has_any_work.eq.false")
-      : noCode.eq("has_open_work", false).eq("has_any_work", true);
-  };
+  // Tabs map 1:1 to lto_client_master.client_type (Database/55_*.sql, kept in
+  // sync by DB triggers): Existing = has a client_code or at least one order
+  // received; New = no order ever, with open work (or never any work); Lost =
+  // no order ever, had a lead/enquiry, nothing open now.
+  const TAB_TO_CLIENT_TYPE = { existing: "Existing", new: "New", lost: "Lost" };
+  const applyTabFilter = (query, tab) => query.eq("client_type", TAB_TO_CLIENT_TYPE[tab]);
 
   const fetchClients = async () => {
     fetchIdRef.current += 1;
@@ -275,7 +263,8 @@ function ClientMaster() {
           creditLimit: c.credit_limit ?? "",
           salesType: c.sales_type || "",
           trackerStatus,
-          isNewlyConverted: !!c.is_newly_converted
+          totalOrders: c.total_orders ?? 0,
+          clientType: c.client_type || ""
         };
       });
 
@@ -293,14 +282,14 @@ function ClientMaster() {
   const fetchTabCounts = async () => {
     try {
       const baseQuery = () => applyCommonFilters(supabase.from(CLIENT_MASTER_READ_VIEW).select("uuid", { count: "exact", head: true }));
-      const [convertedRes, unconvertedRes, newRes] = await Promise.all([
-        applyTabFilter(baseQuery(), "converted"),
-        applyTabFilter(baseQuery(), "unconverted"),
+      const [existingRes, newRes, lostRes] = await Promise.all([
+        applyTabFilter(baseQuery(), "existing"),
         applyTabFilter(baseQuery(), "new"),
+        applyTabFilter(baseQuery(), "lost"),
       ]);
-      setConvertedCount(convertedRes.count || 0);
-      setUnconvertedCount(unconvertedRes.count || 0);
+      setExistingCount(existingRes.count || 0);
       setNewCount(newRes.count || 0);
+      setLostCount(lostRes.count || 0);
     } catch (error) {
       console.error("Error fetching tab counts:", error);
     }
@@ -642,9 +631,9 @@ function ClientMaster() {
       ),
       newStatus: (
         <td key="newStatus" className="px-4 py-3 whitespace-nowrap text-sm text-center">
-          {row.isNewlyConverted ? (
+          {row.clientType === "Existing" && row.totalOrders === 1 ? (
             <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-primary/30 bg-primary/5 text-primary text-xs font-medium">
-              New - No Follow-up Yet
+              New Customer - 1 order
             </span>
           ) : (
             <span className="text-gray-400">-</span>
@@ -717,9 +706,9 @@ function ClientMaster() {
                 {item.trackerStatus}
               </span>
             )}
-            {item.isNewlyConverted && (
+            {item.clientType === "Existing" && item.totalOrders === 1 && (
               <span className="inline-flex items-center w-fit mt-1 px-2 py-0.5 rounded-full border border-primary/30 bg-primary/5 text-primary text-[10px] font-medium">
-                New - No Follow-up Yet
+                New Customer - 1 order
               </span>
             )}
             {item.salesType && (
@@ -760,9 +749,9 @@ function ClientMaster() {
             activeTab={activeTab}
             onChange={(id) => { setActiveTab(id); setCurrentPage(1); }}
             tabs={[
-              { id: "converted", label: "Converted Clients", count: convertedCount },
-              { id: "unconverted", label: "Unconverted Clients", count: unconvertedCount },
-              { id: "new", label: "Lost Clients", count: newCount },
+              { id: "existing", label: "Existing Clients", count: existingCount },
+              { id: "new", label: "New Clients", count: newCount },
+              { id: "lost", label: "Lost Clients", count: lostCount },
             ]}
           />
 
@@ -827,8 +816,8 @@ function ClientMaster() {
                       className={filterControlClass}
                     >
                       <option value="all">All</option>
-                      <option value="new">New - no follow-up yet</option>
-                      <option value="followed">Followed up</option>
+                      <option value="new">New customer (1 order)</option>
+                      <option value="repeat">Repeat customer (2+ orders)</option>
                     </select>
                   </div>
 

@@ -346,7 +346,7 @@ function ExcelImportModal({ onClose, onSaved }) {
 
       // Now sync lto_client_master for every imported company: new ones get
       // inserted (with the SC/CRE just resolved above), existing ones get
-      // already_in_tracker + is_newly_converted updated -- same as the
+      // already_in_tracker updated -- same as the
       // single-lead path's post-insert update, just batched by unique
       // company instead of one `.ilike` call per row.
       const byCompany = new Map();
@@ -365,7 +365,6 @@ function ExcelImportModal({ onClose, onSaved }) {
         if (existing) {
           const updatePayload = {
             already_in_tracker: `Call-Tracker (${r.lead_no})`,
-            is_newly_converted: false,
             updated_at: new Date().toISOString(),
             state: r.state || existing.state || null,
             state_code: getStateCodeFromName(r.state) || existing.state_code || null,
@@ -395,7 +394,6 @@ function ExcelImportModal({ onClose, onSaved }) {
             sales_type: r.sales_type || null,
             isRelevant: true,
             already_in_tracker: `Call-Tracker (${r.lead_no})`,
-            is_newly_converted: false,
           });
         }
       });
@@ -1114,9 +1112,6 @@ function Leads() {
         const clientMasterUpdate = {
           ...clientMasterBackfill,
           already_in_tracker: `Call-Tracker (${authoritiveLeadNo})`,
-          // A new lead just came in for this company -- re-engaged,
-          // regardless of what this lead's own outcome later becomes.
-          is_newly_converted: false,
         };
         // Backfill client_master's Sales Type from this lead only if
         // client_master had none yet -- never overwrite an existing value.
