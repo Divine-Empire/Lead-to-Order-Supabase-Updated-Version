@@ -12,6 +12,7 @@ import { TABLES, COLUMNS } from "../../constants/dbSchema"
 import { resolveScAndCreForNewCompany } from "../../utils/scAssignment"
 import SearchableDropdown from "../../components/SearchableDropdown"
 import { toDbPersons } from "../../utils/assignToPerson"
+import { fetchContactsMap, syncClientContact } from "../../utils/clientContacts"
 
 const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = null }) => {
   const { showNotification = () => {}, currentUser = null } = useContext(AuthContext) || {}
@@ -37,6 +38,9 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
   const [filteredCompanies, setFilteredCompanies] = useState([])
   const [groupOptions, setGroupOptions] = useState([])
   const [clientMasterRecords, setClientMasterRecords] = useState([])
+  // Persons of every client (uuid -> contacts) + those of the selected company.
+  const [contactsMap, setContactsMap] = useState(new Map())
+  const [companyContacts, setCompanyContacts] = useState([])
 
   // Prefill forwarded from Client Master's "Enquiry" action button (via
   // EnquiryTracker.jsx's `newEnquiryPrefill`) -- only present when this form
@@ -234,6 +238,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
             companies.push(company.company_name);
 
             detailsMap[company.company_name] = {
+              uuid: company.uuid,
               phoneNumber: company.client_mobile_number || "",
               salesPersonName: company.client_name || "",
               location: company.billing_address || "",
@@ -255,6 +260,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
         setCompanyDetailsMap(detailsMap);
         setGroupOptions(uniqueGroups);
         setClientMasterRecords(relevantRecords);
+        setContactsMap(await fetchContactsMap());
       }
     } catch (error) {
       console.error("Error fetching company data:", error);
@@ -266,14 +272,32 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
     }
   };
 
+  // Fills Person Name / Phone / Email from one of the company's saved persons.
+  const handlePickContact = (idx) => {
+    const person = companyContacts[Number(idx)];
+    if (!person) return;
+    setNewCallTrackerData(prev => ({
+      ...prev,
+      salesPersonName: person.person_name || "",
+      phoneNumber: person.mobile || "",
+      emailAddress: person.email || "",
+      isCompanyAutoFilled: false
+    }));
+  };
+
   // Handle company name change and auto-fill other fields
   const handleCompanyChange = (companyName) => {
     const companyDetails = companyDetailsMap[companyName] || {};
+    // Primary person prefills; the rest go into the "pick contact person" selector.
+    const people = contactsMap.get(companyDetails.uuid) || [];
+    setCompanyContacts(people);
+    const primary = people[0];
     setNewCallTrackerData(prev => ({
       ...prev,
       companyName: companyName,
-      phoneNumber: companyDetails.phoneNumber || prev.phoneNumber,
-      salesPersonName: companyDetails.salesPersonName || prev.salesPersonName,
+      phoneNumber: primary?.mobile || companyDetails.phoneNumber || prev.phoneNumber,
+      salesPersonName: primary?.person_name || companyDetails.salesPersonName || prev.salesPersonName,
+      emailAddress: primary?.email || prev.emailAddress,
       location: companyDetails.location || prev.location,
       gstNumber: companyDetails.gstNumber || prev.gstNumber,
       stateCode: companyDetails.stateCode || prev.stateCode,
@@ -500,8 +524,9 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
 
       if (newCallTrackerData.companyName) {
         try {
+          const personForContact = { name: newCallTrackerData.salesPersonName, mobile: newCallTrackerData.phoneNumber, email: newCallTrackerData.emailAddress };
           if (!existingClient) {
-            await supabase.from("lto_client_master").insert([{
+            const { data: newClientRow } = await supabase.from("lto_client_master").insert([{
               company_name: newCallTrackerData.companyName.trim(),
               company_group_name: newCallTrackerData.groupName || null,
               state: enquiryFormData.enquiryState || null,
@@ -515,8 +540,10 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
               sales_type: enquiryFormData.salesType || null,
               isRelevant: true,
               already_in_tracker: `Enquiry Tracker (${assignedEnquiryNo || 'New'})`
-            }]);
+            }]).select("uuid").single();
+            await syncClientContact(newClientRow?.uuid, personForContact);
           } else {
+            await syncClientContact(existingClient.uuid, personForContact);
             const updatePayload = {
               already_in_tracker: `Enquiry Tracker (${assignedEnquiryNo || 'New'})`,
               updated_at: new Date().toISOString(),
@@ -722,6 +749,19 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
                 onChange={(e) => setNewCallTrackerData(prev => ({ ...prev, salesPersonName: e.target.value, isCompanyAutoFilled: false }))}
                 required
               />
+              {companyContacts.length > 1 && (
+                <select
+                  aria-label="Pick contact person"
+                  value=""
+                  onChange={(e) => handlePickContact(e.target.value)}
+                  className="h-8 w-full rounded-md border border-input bg-card px-2 text-xs text-muted-foreground focus:border-primary focus:outline-none"
+                >
+                  <option value="">Pick another contact person ({companyContacts.length})</option>
+                  {companyContacts.map((c, i) => (
+                    <option key={i} value={i}>{[c.person_name, c.mobile].filter(Boolean).join(" - ")}{c.is_primary ? " (primary)" : ""}</option>
+                  ))}
+                </select>
+              )}
             </div>
 
             <div className="space-y-2">

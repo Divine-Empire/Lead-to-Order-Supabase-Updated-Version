@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useContext } from "react";
 import { useNavigate } from "react-router-dom";
-import { Plus, Pencil, Trash2, RefreshCw, SlidersHorizontal } from "lucide-react";
+import { Plus, Pencil, Trash2, RefreshCw, SlidersHorizontal, ChevronDown } from "lucide-react";
 import ColumnSelector from "../../components/ColumnSelector";
 import StatusTabs from "../../components/StatusTabs";
 import { FilterSearch, filterControlClass } from "../../components/FilterBar";
@@ -8,6 +8,8 @@ import DataTable from "../../components/DataTable";
 import supabase from "../../utils/supabase";
 import ModalForm from "../../components/ModalForm";
 import GroupCombobox from "../../components/GroupCombobox";
+import ClientContactsEditor from "./ClientContactsEditor";
+import { emptyContact } from "./clientContactUtils";
 import { TABLES, COLUMNS } from "../../constants/dbSchema";
 import { AuthContext } from "../../App";
 import useConfirmDialog from "../../components/useConfirmDialog";
@@ -33,6 +35,7 @@ function ClientMaster() {
   const [searchQuery, setSearchQuery] = useState("");
   const [clientData, setClientData] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
   const navigate = useNavigate();
   
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -43,6 +46,9 @@ function ClientMaster() {
   const [showColumnToggle, setShowColumnToggle] = useState(false);
   const columnToggleRef = useRef(null);
   const [hiddenColumns, setHiddenColumns] = useState([]);
+  // Mobile only: the toolbar (tabs/search/filters/...) is collapsed behind a
+  // toggle by default; on md+ it is always shown.
+  const [showControls, setShowControls] = useState(false);
   const [activeTab, setActiveTab] = useState("existing"); // "existing" | "new" | "lost" -- maps to client_type
 
   // "More Filters" popover -- Relevance / Already In Tracker / Status used to
@@ -68,14 +74,13 @@ function ClientMaster() {
 
   const [formData, setFormData] = useState({
     companyName: "",
-    clientName: "",
-    clientMobileNumber: "",
     state: "",
     billingAddress: "",
     gstNumber: "",
     companyGroupName: "",
     scName: "",
     crmName: "",
+    serviceCrmName: "",
     stateCode: "",
     creditDays: "",
     creditLimit: "",
@@ -111,27 +116,56 @@ function ClientMaster() {
     setCurrentPage(1);
   }, [debouncedSearch]);
 
+  // Client uuids whose OTHER contact persons match the current search (the
+  // master row itself only mirrors the primary person's name/mobile).
+  const [contactMatchIds, setContactMatchIds] = useState([]);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (!debouncedSearch) { if (!cancelled) setContactMatchIds([]); return; }
+      const term = `%${debouncedSearch.replace(/[,()]/g, " ")}%`;
+      const { data } = await supabase
+        .from("lto_client_contacts")
+        .select("client_id")
+        .or(`person_name.ilike.${term},mobile.ilike.${term},email.ilike.${term}`)
+        .limit(500);
+      if (!cancelled) setContactMatchIds([...new Set((data || []).map((r) => r.client_id))]);
+    })();
+    return () => { cancelled = true; };
+  }, [debouncedSearch]);
+
+  // Contact persons being edited in the Add/Edit modal.
+  const [contacts, setContacts] = useState([]);
+
   const fetchIdRef = useRef(0);
+  // Block cache: one DB call loads PAGES_PER_FETCH pages (e.g. 5 x 20 rows) for
+  // the active tab + filters; paging inside that block is served from memory.
+  // Any change of tab / search / filter / page size, or a save / refresh,
+  // misses the cache and goes straight to the DB.
+  const blockCacheRef = useRef({ key: null, blockIndex: -1, rows: [], total: 0 });
 
   // Options for the Add/Edit modal's State and Company Group dropdowns.
   const [stateOptions, setStateOptions] = useState([]);
   const [groupOptions, setGroupOptions] = useState([]);
   const [scOptions, setScOptions] = useState([]);
   const [crmOptions, setCrmOptions] = useState([]);
+  const [serviceCrmOptions, setServiceCrmOptions] = useState([]);
   useEffect(() => {
     if (!isAdmin()) return;
     (async () => {
       try {
-        const { data: states } = await supabase.from("lto_dropdown").select("value").eq("category", "state");
-        setStateOptions((states || []).map((r) => (r.value || "").trim()).filter(Boolean).sort());
-        // SC / CRM names that exist in the distribution rules.
-        const [{ data: scRules }, { data: crmRules }] = await Promise.all([
-          supabase.from("lto_sc_distribution").select("sc_name"),
-          supabase.from("lto_crm_distribution").select("crm_names"),
-        ]);
+        // State, SC, CRM and Service CRM options all come from lto_dropdown
+        // (managed in Master > Dropdowns).
+        const { data: ddRows } = await supabase
+          .from("lto_dropdown")
+          .select("category, value")
+          .in("category", ["state", "sc_name", "crm_name", "service_crm_name"]);
         const uniq = (arr) => [...new Set(arr.map((v) => String(v || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-        setScOptions(uniq((scRules || []).map((r) => r.sc_name)));
-        setCrmOptions(uniq((crmRules || []).flatMap((r) => (Array.isArray(r.crm_names) ? r.crm_names : []))));
+        const byCat = (cat) => uniq((ddRows || []).filter((r) => r.category === cat).map((r) => r.value));
+        setStateOptions(byCat("state"));
+        setScOptions(byCat("sc_name"));
+        setCrmOptions(byCat("crm_name"));
+        setServiceCrmOptions(byCat("service_crm_name"));
         const { data: rows } = await fetchAllRows(() => supabase.from(TABLES.CLIENT_MASTER).select("company_group_name").not("company_group_name", "is", null));
         const seen = new Map();
         (rows || []).forEach((r) => {
@@ -189,7 +223,7 @@ function ClientMaster() {
     if (debouncedSearch) {
       const term = `%${debouncedSearch}%`;
       q = q.or(
-        `company_name.ilike.${term},client_code.ilike.${term},client_name.ilike.${term},client_mobile_number.ilike.${term},gst_number.ilike.${term},state.ilike.${term},company_group_name.ilike.${term},sc_name.ilike.${term},crm_name.ilike.${term}`
+        `company_name.ilike.${term},client_code.ilike.${term},client_name.ilike.${term},client_mobile_number.ilike.${term},gst_number.ilike.${term},state.ilike.${term},company_group_name.ilike.${term},sc_name.ilike.${term},crm_name.ilike.${term}${contactMatchIds.length ? `,uuid.in.(${contactMatchIds.join(",")})` : ""}`
       );
     }
     // already_in_tracker is free text ("Order Received (En-X)", "Call-
@@ -225,14 +259,29 @@ function ClientMaster() {
   const TAB_TO_CLIENT_TYPE = { existing: "Existing", new: "New", lost: "Lost" };
   const applyTabFilter = (query, tab) => query.eq("client_type", TAB_TO_CLIENT_TYPE[tab]);
 
-  const fetchClients = async () => {
+  const PAGES_PER_FETCH = 5;
+
+  const fetchClients = async (force = false) => {
+    const blockSize = itemsPerPage * PAGES_PER_FETCH;
+    const blockIndex = Math.floor((currentPage - 1) / PAGES_PER_FETCH);
+    const pageOffset = ((currentPage - 1) % PAGES_PER_FETCH) * itemsPerPage;
+    const cacheKey = JSON.stringify([activeTab, debouncedSearch, contactMatchIds, trackerStatusFilter, newStatusFilter, itemsPerPage]);
+    const cache = blockCacheRef.current;
+    if (force !== true && cache.key === cacheKey && cache.blockIndex === blockIndex) {
+      fetchIdRef.current += 1; // supersede any in-flight fetch
+      setClientData(cache.rows.slice(pageOffset, pageOffset + itemsPerPage));
+      setTotalResults(cache.total);
+      setIsLoading(false);
+      return;
+    }
+
     fetchIdRef.current += 1;
     const currentFetchId = fetchIdRef.current;
 
     setIsLoading(true);
     try {
-      const from = (currentPage - 1) * itemsPerPage;
-      const to = from + itemsPerPage - 1;
+      const from = blockIndex * blockSize;
+      const to = from + blockSize - 1;
 
       let query = supabase.from(CLIENT_MASTER_READ_VIEW).select("*", { count: "exact" });
       query = applyCommonFilters(query);
@@ -258,6 +307,7 @@ function ClientMaster() {
           companyGroupName: c.company_group_name || "",
           scName: c.sc_name || "",
           crmName: c.crm_name || "",
+          serviceCrmName: c.service_crm_name || "",
           stateCode: c.state_code || "",
           creditDays: c.credit_days ?? "",
           creditLimit: c.credit_limit ?? "",
@@ -268,7 +318,8 @@ function ClientMaster() {
         };
       });
 
-      setClientData(formatted);
+      blockCacheRef.current = { key: cacheKey, blockIndex, rows: formatted, total: count || 0 };
+      setClientData(formatted.slice(pageOffset, pageOffset + itemsPerPage));
       setTotalResults(count || 0);
     } catch (error) {
       console.error("Error fetching clients:", error);
@@ -298,12 +349,12 @@ function ClientMaster() {
   useEffect(() => {
     fetchClients();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentPage, itemsPerPage, activeTab, debouncedSearch, trackerStatusFilter, newStatusFilter]);
+  }, [currentPage, itemsPerPage, activeTab, debouncedSearch, contactMatchIds, trackerStatusFilter, newStatusFilter]);
 
   useEffect(() => {
     fetchTabCounts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debouncedSearch, trackerStatusFilter, newStatusFilter]);
+  }, [debouncedSearch, contactMatchIds, trackerStatusFilter, newStatusFilter]);
 
   const handleOpenModal = (mode, client = null) => {
     if (!isAdmin()) return; // USER role cannot add/edit clients
@@ -312,14 +363,13 @@ function ClientMaster() {
     if (client && mode === "edit") {
       setFormData({
         companyName: client.companyName || "",
-        clientName: client.clientName || "",
-        clientMobileNumber: client.clientMobileNumber || "",
         state: client.state || "",
         billingAddress: client.billingAddress || "",
         gstNumber: client.gstNumber || "",
         companyGroupName: client.companyGroupName || "",
         scName: client.scName || "",
         crmName: client.crmName || "",
+        serviceCrmName: client.serviceCrmName || "",
         stateCode: client.stateCode || "",
         creditDays: client.creditDays !== "" ? String(client.creditDays) : "",
         creditLimit: client.creditLimit !== "" ? String(client.creditLimit) : "",
@@ -328,21 +378,109 @@ function ClientMaster() {
     } else {
       setFormData({
         companyName: "",
-        clientName: "",
-        clientMobileNumber: "",
         state: "",
         billingAddress: "",
         gstNumber: "",
         companyGroupName: "",
         scName: "",
         crmName: "",
+        serviceCrmName: "",
         stateCode: "",
         creditDays: "",
         creditLimit: "",
         salesType: ""
       });
     }
+    setContacts(mode === "edit" ? [] : [emptyContact(true)]);
+    if (client && mode === "edit") loadContacts(client.uuid);
     setIsModalOpen(true);
+  };
+
+  // Loads a client's persons + their events into the modal.
+  const loadContacts = async (clientUuid) => {
+    try {
+      const { data: people, error } = await supabase
+        .from("lto_client_contacts")
+        .select("id, person_name, mobile, email, designation, is_primary")
+        .eq("client_id", clientUuid)
+        .order("is_primary", { ascending: false })
+        .order("created_at", { ascending: true });
+      if (error) throw error;
+      const ids = (people || []).map((p) => p.id);
+      let events = [];
+      if (ids.length) {
+        const { data: ev, error: evErr } = await supabase
+          .from("lto_client_contact_events")
+          .select("contact_id, event_type, event_date")
+          .in("contact_id", ids);
+        if (evErr) throw evErr;
+        events = ev || [];
+      }
+      const rows = (people || []).map((p) => ({
+        key: p.id,
+        id: p.id,
+        person_name: p.person_name || "",
+        mobile: p.mobile || "",
+        email: p.email || "",
+        designation: p.designation || "",
+        is_primary: !!p.is_primary,
+        birthday: events.find((e) => e.contact_id === p.id && e.event_type === "birthday")?.event_date || "",
+        marriage_anniversary: events.find((e) => e.contact_id === p.id && e.event_type === "marriage_anniversary")?.event_date || "",
+      }));
+      setContacts(rows.length ? rows : [emptyContact(true)]);
+    } catch (err) {
+      console.error("Error loading contact persons:", err);
+      showNotification("Could not load contact persons: " + (err.message || err), "error");
+      setContacts([emptyContact(true)]);
+    }
+  };
+
+  // Persists the modal's persons/events for a client: removes persons that
+  // were deleted in the form, then upserts the rest (primary flag cleared
+  // first so the one-primary-per-client index is never violated).
+  const saveContacts = async (clientUuid, cleaned) => {
+    const keepIds = cleaned.filter((c) => c.id).map((c) => c.id);
+    const { data: existing, error: exErr } = await supabase.from("lto_client_contacts").select("id").eq("client_id", clientUuid);
+    if (exErr) throw exErr;
+    const removeIds = (existing || []).map((r) => r.id).filter((id) => !keepIds.includes(id));
+    if (removeIds.length) {
+      const { error } = await supabase.from("lto_client_contacts").delete().in("id", removeIds);
+      if (error) throw error;
+    }
+    if ((existing || []).length) {
+      const { error } = await supabase.from("lto_client_contacts").update({ is_primary: false }).eq("client_id", clientUuid);
+      if (error) throw error;
+    }
+    for (const c of cleaned) {
+      const payload = {
+        client_id: clientUuid,
+        person_name: c.person_name || null,
+        mobile: c.mobile || null,
+        email: c.email || null,
+        designation: c.designation || null,
+        is_primary: c.is_primary,
+      };
+      let contactId = c.id;
+      if (contactId) {
+        const { error } = await supabase.from("lto_client_contacts").update(payload).eq("id", contactId);
+        if (error) throw error;
+      } else {
+        const { data, error } = await supabase.from("lto_client_contacts").insert([payload]).select("id").single();
+        if (error) throw error;
+        contactId = data.id;
+      }
+      for (const [type, date] of [["birthday", c.birthday], ["marriage_anniversary", c.marriage_anniversary]]) {
+        if (date) {
+          const { error } = await supabase
+            .from("lto_client_contact_events")
+            .upsert({ contact_id: contactId, event_type: type, event_date: date }, { onConflict: "contact_id,event_type" });
+          if (error) throw error;
+        } else if (c.id) {
+          const { error } = await supabase.from("lto_client_contact_events").delete().eq("contact_id", contactId).eq("event_type", type);
+          if (error) throw error;
+        }
+      }
+    }
   };
 
   const handleCloseModal = () => {
@@ -430,17 +568,33 @@ function ClientMaster() {
       }
     }
 
-    setIsLoading(true);
+    // Persons: drop fully blank rows, make sure exactly one is primary.
+    const t = (v) => (v || "").trim();
+    const cleanedContacts = contacts
+      .map((c) => ({ ...c, person_name: t(c.person_name), mobile: t(c.mobile), email: t(c.email), designation: t(c.designation) }))
+      .filter((c) => c.person_name || c.mobile || c.email || c.designation || c.birthday || c.marriage_anniversary || c.id);
+    if (cleanedContacts.some((c) => !c.person_name && !c.mobile)) {
+      showNotification("Each contact person needs a name or a mobile number.", "error");
+      return;
+    }
+    const firstPrimary = cleanedContacts.findIndex((c) => c.is_primary);
+    cleanedContacts.forEach((c, i) => { c.is_primary = i === (firstPrimary === -1 ? 0 : firstPrimary); });
+    const primaryContact = cleanedContacts.find((c) => c.is_primary);
+
+    setIsSaving(true);
     const supabaseData = {
       company_name: formData.companyName,
-      client_name: formData.clientName || null,
-      client_mobile_number: formData.clientMobileNumber || null,
+      // client_name / client_mobile_number mirror the PRIMARY contact until
+      // every consumer reads lto_client_contacts directly (final cleanup batch).
+      client_name: primaryContact?.person_name || null,
+      client_mobile_number: primaryContact?.mobile || null,
       state: formData.state || null,
       billing_address: formData.billingAddress || null,
       gst_number: formData.gstNumber || null,
       company_group_name: formData.companyGroupName || null,
       sc_name: scNameToSave,
       crm_name: crmNameToSave,
+      service_crm_name: formData.serviceCrmName || null,
       // Admin's typed value always wins if present; otherwise derive it
       // from State so this table can't end up with one set and not the
       // other (that mismatch is what leaves the Quotation revision
@@ -457,6 +611,7 @@ function ClientMaster() {
         const { data, error } = await supabase.from(TABLES.CLIENT_MASTER).insert([supabaseData]).select().single();
         if (error) throw error;
         if (!data) throw new Error("Insert did not return the new client row.");
+        await saveContacts(data.uuid, cleanedContacts);
       } else {
         const { data: existing, error: checkError } = await supabase
           .from(TABLES.CLIENT_MASTER)
@@ -476,6 +631,7 @@ function ClientMaster() {
           .single();
         if (error) throw error;
         if (!data) throw new Error("Update did not affect any row.");
+        await saveContacts(currentClient.uuid, cleanedContacts);
       }
 
       // A newly created group is now in the DB; offer it next time.
@@ -483,12 +639,14 @@ function ClientMaster() {
       if (savedGroup && !groupOptions.some((g) => g.toLowerCase() === savedGroup.toLowerCase())) {
         setGroupOptions((prev) => [...prev, savedGroup].sort((a, b) => a.localeCompare(b)));
       }
-      await fetchClients();
+      await fetchClients(true);
       handleCloseModal();
+      showNotification(modalMode === "add" ? "Client added successfully" : "Client updated successfully", "success");
     } catch (err) {
       console.error("Error saving client:", err);
       showNotification("Failed to save client: " + (err.message || err), "error");
-      setIsLoading(false);
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -509,7 +667,8 @@ function ClientMaster() {
           .maybeSingle();
         if (error) throw error;
         if (!data) throw new Error("This client was already removed (no matching uuid found).");
-        await fetchClients();
+        await fetchClients(true);
+        showNotification("Client deleted successfully", "success");
       } catch (err) {
         console.error("Error deleting client:", err);
         showNotification("Failed to delete client: " + (err.message || err), "error");
@@ -520,7 +679,6 @@ function ClientMaster() {
   
   const allHeaders = [
     { key: "actions", label: "Actions" },
-    { key: "action2", label: "Action 2" },
     { key: "companyName", label: "Company Name" },
     { key: "clientCode", label: "Client Code" },
     { key: "salesType", label: "Sales Type" },
@@ -531,6 +689,7 @@ function ClientMaster() {
     { key: "companyGroupName", label: "Company Group" },
     { key: "scName", label: "SC Name" },
     { key: "crmName", label: "CRM Name" },
+    { key: "serviceCrmName", label: "Service CRM" },
     { key: "state", label: "State" },
     { key: "stateCode", label: "State Code" },
     { key: "gstNumber", label: "GST Number" },
@@ -541,41 +700,46 @@ function ClientMaster() {
 
   const visibleHeaders = allHeaders.filter(col => {
     if (hiddenColumns.includes(col.key)) return false;
-    // USER role: view-only Client Master, no Actions (edit/delete) column
-    if (!isAdmin() && col.key === "actions") return false;
     return true;
   });
-  const headers = visibleHeaders.map(col => col.label);
+  // The Actions column is frozen on the left while scrolling horizontally.
+  const headers = visibleHeaders.map(col =>
+    col.key === "actions"
+      ? { label: col.label, className: "sticky left-0 z-30 border-r border-brand-200" }
+      : col.label
+  );
+
+  // Query string used to prefill the Lead / Enquiry forms from a client row.
+  const buildPrefillParams = (row) => new URLSearchParams({
+    companyName: row.companyName || "",
+    phoneNumber: row.clientMobileNumber || "",
+    personName: row.clientName || "",
+    state: row.state || "",
+    groupName: row.companyGroupName || "",
+    gstNumber: row.gstNumber || "",
+    billingAddress: row.billingAddress || "",
+    scName: row.scName || "",
+    crmName: row.crmName || "",
+    serviceCrmName: row.serviceCrmName || ""
+  }).toString();
 
   const renderRow = (row, index) => {
-    const urlParams = new URLSearchParams({
-      companyName: row.companyName || "",
-      phoneNumber: row.clientMobileNumber || "",
-      personName: row.clientName || "",
-      state: row.state || "",
-      groupName: row.companyGroupName || "",
-      gstNumber: row.gstNumber || "",
-      billingAddress: row.billingAddress || "",
-      scName: row.scName || "",
-      crmName: row.crmName || ""
-    }).toString();
+    const urlParams = buildPrefillParams(row);
 
     const columnCells = {
       actions: (
-        <td key="actions" className="px-4 py-3 whitespace-nowrap text-sm text-center">
-          <div className="flex items-center justify-center gap-3">
-            <button type="button" onClick={() => handleOpenModal("edit", row)} className="flex h-8 w-8 items-center justify-center rounded-md transition-colors text-info hover:bg-accent" aria-label={`Edit ${row.companyName}`} title="Edit">
-              <Pencil size={16} aria-hidden="true" />
-            </button>
-            <button type="button" onClick={() => handleDelete(row)} className="flex h-8 w-8 items-center justify-center rounded-md transition-colors text-destructive hover:bg-destructive/10" aria-label={`Delete ${row.companyName}`} title="Delete">
-              <Trash2 size={16} aria-hidden="true" />
-            </button>
-          </div>
-        </td>
-      ),
-      action2: (
-        <td key="action2" className="px-4 py-3 whitespace-nowrap text-sm text-center">
-          <div className="flex items-center justify-center gap-2">
+        <td key="actions" className="sticky left-0 z-10 border-r border-brand-200 bg-card px-3 py-3 whitespace-nowrap text-sm text-center">
+          <div className="flex items-center justify-center gap-1.5">
+            {isAdmin() && (
+              <>
+                <button type="button" onClick={() => handleOpenModal("edit", row)} className="flex h-8 w-8 items-center justify-center rounded-md transition-colors text-info hover:bg-accent" aria-label={`Edit ${row.companyName}`} title="Edit">
+                  <Pencil size={16} aria-hidden="true" />
+                </button>
+                <button type="button" onClick={() => handleDelete(row)} className="flex h-8 w-8 items-center justify-center rounded-md transition-colors text-destructive hover:bg-destructive/10" aria-label={`Delete ${row.companyName}`} title="Delete">
+                  <Trash2 size={16} aria-hidden="true" />
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => navigate(`/leads?${urlParams}`)}
@@ -660,6 +824,9 @@ function ClientMaster() {
           )}
         </td>
       ),
+      serviceCrmName: (
+        <td key="serviceCrmName" className="px-4 py-3 whitespace-nowrap text-sm text-gray-600 text-center">{row.serviceCrmName || "-"}</td>
+      ),
       crmName: (
         <td key="crmName" className="px-4 py-3 whitespace-nowrap text-sm text-gray-600 text-center">{row.crmName || "-"}</td>
       ),
@@ -731,9 +898,27 @@ function ClientMaster() {
         <div className="text-sm text-gray-600 mb-4">
           <span className="font-medium text-gray-800">GST:</span> {item.gstNumber || "-"}
         </div>
-        <div className="flex justify-end gap-2 mt-2 pt-2 border-t">
-          <button type="button" onClick={() => handleOpenModal("edit", item)} className="flex h-8 w-8 items-center justify-center rounded-md transition-colors text-info hover:bg-accent" aria-label={`Edit ${item.companyName}`}><Pencil size={16} aria-hidden="true" /></button>
-          <button type="button" onClick={() => handleDelete(item)} className="flex h-8 w-8 items-center justify-center rounded-md transition-colors text-destructive hover:bg-destructive/10" aria-label={`Delete ${item.companyName}`}><Trash2 size={16} aria-hidden="true" /></button>
+        <div className="flex flex-wrap items-center justify-end gap-2 mt-2 pt-2 border-t">
+          <button
+            type="button"
+            onClick={() => navigate(`/leads?${buildPrefillParams(item)}`)}
+            className="inline-flex h-8 items-center rounded-md border border-primary/30 px-3 text-xs font-medium text-primary transition-colors hover:bg-accent"
+          >
+            Lead
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate(`/enquiry-tracker?action=new-enquiry&${buildPrefillParams(item)}`)}
+            className="inline-flex h-8 items-center rounded-md border border-input bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+          >
+            Enquiry
+          </button>
+          {isAdmin() && (
+            <>
+              <button type="button" onClick={() => handleOpenModal("edit", item)} className="flex h-8 w-8 items-center justify-center rounded-md transition-colors text-info hover:bg-accent" aria-label={`Edit ${item.companyName}`}><Pencil size={16} aria-hidden="true" /></button>
+              <button type="button" onClick={() => handleDelete(item)} className="flex h-8 w-8 items-center justify-center rounded-md transition-colors text-destructive hover:bg-destructive/10" aria-label={`Delete ${item.companyName}`}><Trash2 size={16} aria-hidden="true" /></button>
+            </>
+          )}
         </div>
       </div>
     );
@@ -742,10 +927,34 @@ function ClientMaster() {
   return (
     <div className="flex-1 flex flex-col h-full min-h-0 gap-3">
         {/* Top Tab Switcher & Controls Section */}
-        <div className="flex flex-col gap-3 shrink-0">
+        <div className="flex flex-col gap-2 shrink-0">
+          {/* Mobile-only toggle: always visible, shows/hides the controls below */}
+          <button
+            type="button"
+            aria-expanded={showControls}
+            aria-controls="client-master-controls"
+            onClick={() => setShowControls((prev) => !prev)}
+            className="md:hidden inline-flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-card px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent"
+          >
+            <span className="inline-flex items-center gap-2">
+              <SlidersHorizontal size={16} aria-hidden="true" />
+              Controls
+              {(moreFiltersActiveCount > 0 || searchQuery) && (
+                <span className="h-2 w-2 rounded-full bg-primary" aria-label="Filters active" />
+              )}
+            </span>
+            <ChevronDown size={16} aria-hidden="true" className={`transition-transform ${showControls ? "rotate-180" : ""}`} />
+          </button>
+
+          <div
+            id="client-master-controls"
+            className={`${showControls ? "flex" : "hidden"} md:flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center lg:flex-nowrap shrink-0 w-full`}
+          >
           <StatusTabs
             variant="underline"
+            fullWidth={false}
             label="Client lists"
+            className="max-w-full"
             activeTab={activeTab}
             onChange={(id) => { setActiveTab(id); setCurrentPage(1); }}
             tabs={[
@@ -755,7 +964,7 @@ function ClientMaster() {
             ]}
           />
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0 w-full">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1 pb-2 md:pb-0">
             {/* Search Bar -- also matches company_name/state/GST/SC/CRM/etc
                 (see applyCommonFilters), so there's no separate Company/State
                 dropdown duplicating it. */}
@@ -763,7 +972,7 @@ function ClientMaster() {
               value={searchQuery}
               onChange={setSearchQuery}
               placeholder="Search by company, state, GST, SC, CRM..."
-              className="max-w-[360px]"
+              className="min-w-[180px] flex-1 md:max-w-[360px]"
             />
 
             {/* Relevance / Already In Tracker / Status, grouped into one popover */}
@@ -856,7 +1065,7 @@ function ClientMaster() {
               )}
               <button
                 type="button"
-                onClick={fetchClients}
+                onClick={() => fetchClients(true)}
                 className="flex h-9 w-9 items-center justify-center rounded-md border border-input bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 aria-label="Refresh clients"
                 title="Refresh"
@@ -868,7 +1077,7 @@ function ClientMaster() {
               <div ref={columnToggleRef}>
                 <ColumnSelector
                   idPrefix="client-col"
-                  options={allHeaders.filter(col => isAdmin() || col.key !== "actions")}
+                  options={allHeaders}
                   visible={Object.fromEntries(allHeaders.map((col) => [col.key, !hiddenColumns.includes(col.key)]))}
                   onToggle={(key) =>
                     setHiddenColumns((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]))
@@ -878,6 +1087,7 @@ function ClientMaster() {
                   }
                   open={showColumnToggle}
                   onOpenChange={setShowColumnToggle}
+                  iconOnly
                 />
               </div>
 
@@ -893,6 +1103,8 @@ function ClientMaster() {
               )}
             </div>
           </div>
+        </div>
+
         </div>
 
         {/* Main Table Area */}
@@ -921,19 +1133,19 @@ function ClientMaster() {
           onClose={handleCloseModal}
           title={modalMode === "add" ? "Add Client" : "Edit Client"}
           onSubmit={handleSubmit}
+          submitText={isSaving ? "Saving..." : "Submit"}
+          submitDisabled={isSaving}
         >
+          {isSaving && (
+            <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" aria-hidden="true" />
+              Saving client...
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-2">
               <label htmlFor="client-field-1" className="block text-sm font-medium text-foreground">Company Name *</label>
               <input id="client-field-1" required value={formData.companyName} onChange={e => setFormData({...formData, companyName: e.target.value})} className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none" />
-            </div>
-            <div className="space-y-2">
-              <label htmlFor="client-field-2" className="block text-sm font-medium text-foreground">Client Name</label>
-              <input id="client-field-2" value={formData.clientName} onChange={e => setFormData({...formData, clientName: e.target.value})} className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none" />
-            </div>
-            <div className="space-y-2">
-              <label htmlFor="client-field-3" className="block text-sm font-medium text-foreground">Client Mobile Number</label>
-              <input id="client-field-3" value={formData.clientMobileNumber} onChange={e => setFormData({...formData, clientMobileNumber: e.target.value})} className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none" />
             </div>
             <div className="space-y-2">
               <label htmlFor="client-field-4" className="block text-sm font-medium text-foreground">Company Group Name</label>
@@ -951,6 +1163,13 @@ function ClientMaster() {
               <select id="client-field-6" value={formData.crmName} disabled={groupLocksScCrm} onChange={e => setFormData({...formData, crmName: e.target.value})} className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none disabled:bg-muted disabled:cursor-not-allowed">
                 <option value="">{groupLocksScCrm ? "Same as group" : "Select CRM"}</option>
                 {withCurrent(crmOptions, formData.crmName).map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="client-field-6b" className="block text-sm font-medium text-foreground">Service CRM</label>
+              <select id="client-field-6b" value={formData.serviceCrmName} onChange={e => setFormData({...formData, serviceCrmName: e.target.value})} className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none">
+                <option value="">Select Service CRM</option>
+                {withCurrent(serviceCrmOptions, formData.serviceCrmName).map((n) => <option key={n} value={n}>{n}</option>)}
               </select>
             </div>
             <div className="space-y-2">
@@ -988,6 +1207,9 @@ function ClientMaster() {
             <div className="space-y-2 md:col-span-2">
               <label htmlFor="client-field-13" className="block text-sm font-medium text-foreground">Billing Address</label>
               <textarea id="client-field-13" value={formData.billingAddress} onChange={e => setFormData({...formData, billingAddress: e.target.value})} className="w-full rounded-md border border-input bg-card px-3 py-2 text-sm focus:border-primary focus:outline-none" rows="2" />
+            </div>
+            <div className="md:col-span-2">
+              <ClientContactsEditor contacts={contacts} onChange={setContacts} />
             </div>
           </div>
         </ModalForm>

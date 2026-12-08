@@ -16,6 +16,9 @@ const StatusTabs = ({
   variant = 'segmented',
   label = 'Views',
   className = '',
+  // underline variant only: false = size to content without the full-width
+  // bottom rule, so the tabs can share a toolbar row with other controls.
+  fullWidth = true,
 }) => {
   const handleKeyDown = (e, index) => {
     let next = null;
@@ -33,7 +36,7 @@ const StatusTabs = ({
   const isUnderline = variant === 'underline';
 
   const containerClass = isUnderline
-    ? 'flex w-full gap-1 border-b'
+    ? (fullWidth ? 'flex w-full gap-1 border-b' : 'flex shrink-0 gap-1')
     : 'inline-flex h-9 shrink-0 items-stretch gap-0.5 rounded-md border bg-card p-0.5';
 
   return (

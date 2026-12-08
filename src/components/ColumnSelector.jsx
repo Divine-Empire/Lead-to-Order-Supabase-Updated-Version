@@ -19,6 +19,8 @@ const ColumnSelector = ({
   idPrefix = 'col',
   align = 'right',
   className = '',
+  // Icon-only trigger (no "Columns n/m" text) for tight toolbars.
+  iconOnly = false,
 }) => {
   const shown = options.filter((o) => !!visible[o.key]).length;
   const allChecked = Object.values(visible).every(Boolean);
@@ -38,11 +40,13 @@ const ColumnSelector = ({
         aria-haspopup="true"
         aria-expanded={open}
         onClick={() => onOpenChange(!open)}
-        className="inline-flex h-9 items-center gap-2 rounded-md border border-input bg-card px-3 text-sm text-foreground transition-colors hover:bg-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        aria-label={`Columns, ${shown} of ${options.length} shown`}
+        title={`Columns (${shown}/${options.length})`}
+        className={`inline-flex h-9 items-center gap-2 rounded-md border border-input bg-card text-sm text-foreground transition-colors hover:bg-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 ${iconOnly ? 'w-9 justify-center' : 'px-3'}`}
       >
         <Columns3 size={16} aria-hidden="true" />
-        <span>Columns</span>
-        <span className="tabular-nums text-muted-foreground">{shown}/{options.length}</span>
+        {!iconOnly && <span>Columns</span>}
+        {!iconOnly && <span className="tabular-nums text-muted-foreground">{shown}/{options.length}</span>}
       </button>
 
       {open && (

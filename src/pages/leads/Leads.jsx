@@ -11,6 +11,7 @@ import useDialogBehavior from "../../components/useDialogBehavior";
 import useDuplicateOpenRecordsDialog from "../../components/DuplicateOpenRecordsDialog";
 import { fetchOpenRecordsForCompany } from "../../utils/openRecordsCheck";
 import { logDuplicateEnquiry } from "../../utils/duplicateLog";
+import { fetchContactsMap, syncClientContact } from "../../utils/clientContacts";
 
 // Generate next sequential lead numbers for bulk import
 const generateNextImportLeadNumbers = async (count) => {
@@ -378,7 +379,7 @@ function ExcelImportModal({ onClose, onSaved }) {
           // inheriting client_master's Sales Type -- can't happen here since
           // every row's sales_type is already validated/non-blank above.)
           if (!existing.sales_type && r.sales_type) updatePayload.sales_type = r.sales_type;
-          existingUpdates.push({ uuid: existing.uuid, payload: updatePayload });
+          existingUpdates.push({ uuid: existing.uuid, payload: updatePayload, person: { name: r.person_name, mobile: r.phone_number, email: r.email_address } });
         } else {
           newCompanies.push({
             company_name: r.company_name,
@@ -404,8 +405,15 @@ function ExcelImportModal({ onClose, onSaved }) {
         for (let i = 0; i < newCompanies.length; i += CM_BATCH) {
           const chunk = newCompanies.slice(i, i + CM_BATCH);
           setSaveProgress(`Adding new clients (${Math.min(i + chunk.length, newCompanies.length)} of ${newCompanies.length})...`);
-          const { error: cmErr } = await supabase.from("lto_client_master").insert(chunk);
+          const { data: inserted, error: cmErr } = await supabase.from("lto_client_master").insert(chunk).select("uuid, client_name, client_mobile_number");
           if (cmErr) console.error("Error syncing new client_master during bulk import:", cmErr);
+          const contactRows = (inserted || [])
+            .filter((c) => (c.client_name || "").trim() || (c.client_mobile_number || "").trim())
+            .map((c) => ({ client_id: c.uuid, person_name: c.client_name || null, mobile: c.client_mobile_number || null, is_primary: true }));
+          if (contactRows.length) {
+            const { error: ctErr } = await supabase.from("lto_client_contacts").insert(contactRows);
+            if (ctErr) console.error("Error creating contacts during bulk import:", ctErr);
+          }
         }
       }
 
@@ -416,9 +424,10 @@ function ExcelImportModal({ onClose, onSaved }) {
           const chunk = existingUpdates.slice(i, i + CONCURRENCY);
           setSaveProgress(`Updating existing clients (${Math.min(i + chunk.length, existingUpdates.length)} of ${existingUpdates.length})...`);
           await Promise.all(
-            chunk.map(async ({ uuid, payload }) => {
+            chunk.map(async ({ uuid, payload, person }) => {
               const { error: upErr } = await supabase.from("lto_client_master").update(payload).eq("uuid", uuid);
               if (upErr) console.error("Error updating client_master during bulk import:", upErr);
+              await syncClientContact(uuid, person);
             })
           );
         }
@@ -610,6 +619,10 @@ function Leads() {
 
   // Client Master records state & Dropdown refs
   const [clientMasterRecords, setClientMasterRecords] = useState([]);
+  // Persons of every client (uuid -> contacts) + the persons of the company
+  // currently picked in the form, for the "Pick contact person" selector.
+  const [contactsMap, setContactsMap] = useState(new Map());
+  const [companyContacts, setCompanyContacts] = useState([]);
   
   const [searchGroupName, setSearchGroupName] = useState(initialGroupName);
   const [showGroupNameDropdown, setShowGroupNameDropdown] = useState(false);
@@ -745,6 +758,7 @@ function Leads() {
 
       const relevantRecords = allData.filter((c) => c.isRelevant !== false);
       setClientMasterRecords(relevantRecords);
+      setContactsMap(await fetchContactsMap());
     } catch (error) {
       console.error("Error fetching client_master records:", error);
     }
@@ -848,6 +862,7 @@ function Leads() {
   );
 
   const handleSelectGroup = (groupName) => {
+    setCompanyContacts([]);
     setFormData((prev) => ({ ...prev, groupName, companyName: "" }));
     setSearchGroupName(groupName);
     setSearchCompanyName("");
@@ -863,12 +878,19 @@ function Leads() {
       (c) => (c.company_name || "").toLowerCase().trim() === compName.toLowerCase().trim()
     );
 
+    // Persons of this company: the primary one prefills the form, the rest
+    // are offered in the "Pick contact person" selector.
+    const people = (matchedRecord && contactsMap.get(matchedRecord.uuid)) || [];
+    setCompanyContacts(people);
+    const primary = people[0];
+
     setFormData((prev) => ({
       ...prev,
       companyName: compName,
       groupName: matchedRecord?.company_group_name || prev.groupName,
-      salespersonName: matchedRecord?.client_name || prev.salespersonName,
-      phoneNumber: matchedRecord?.client_mobile_number || prev.phoneNumber,
+      salespersonName: primary?.person_name || matchedRecord?.client_name || prev.salespersonName,
+      phoneNumber: primary?.mobile || matchedRecord?.client_mobile_number || prev.phoneNumber,
+      email: primary?.email || prev.email,
       state: matchedRecord?.state || prev.state,
       address: matchedRecord?.billing_address || prev.address,
       gst: matchedRecord?.gst_number || prev.gst,
@@ -880,6 +902,18 @@ function Leads() {
     if (matchedRecord?.company_group_name) {
       setSearchGroupName(matchedRecord.company_group_name);
     }
+  };
+
+  // Fills Person Name / Phone / Email from one of the company's saved persons.
+  const handlePickContact = (idx) => {
+    const person = companyContacts[Number(idx)];
+    if (!person) return;
+    setFormData((prev) => ({
+      ...prev,
+      salespersonName: person.person_name || "",
+      phoneNumber: person.mobile || "",
+      email: person.email || "",
+    }));
   };
 
   const handleContactPersonChange = (index, field, value) => {
@@ -991,6 +1025,11 @@ function Leads() {
           }
         }
 
+        if (!clientCheckErr && existingClient?.uuid) {
+          // Record this lead's person against the client (no overwrite).
+          await syncClientContact(existingClient.uuid, { name: formData.salespersonName, mobile: formData.phoneNumber, email: formData.email });
+        }
+
         if (!clientCheckErr && !existingClient) {
           const resolved = await resolveScAndCreForNewCompany({
             groupName: formData.groupName,
@@ -1019,12 +1058,16 @@ function Leads() {
             "isRelevant": true
           };
 
-          const { error: cmInsertErr } = await supabase
+          const { data: newClientRow, error: cmInsertErr } = await supabase
             .from("lto_client_master")
-            .insert([newClientPayload]);
+            .insert([newClientPayload])
+            .select("uuid")
+            .single();
 
           if (cmInsertErr) {
             console.error("Error inserting into client_master:", cmInsertErr);
+          } else {
+            await syncClientContact(newClientRow?.uuid, { name: formData.salespersonName, mobile: formData.phoneNumber, email: formData.email });
           }
         }
       }
@@ -1453,6 +1496,19 @@ function Leads() {
                   placeholder="Enter person name"
                   required
                 />
+                {companyContacts.length > 1 && (
+                  <select
+                    aria-label="Pick contact person"
+                    value=""
+                    onChange={(e) => handlePickContact(e.target.value)}
+                    className="h-8 w-full rounded-md border border-input bg-card px-2 text-xs text-muted-foreground focus:border-primary focus:outline-none"
+                  >
+                    <option value="">Pick another contact person ({companyContacts.length})</option>
+                    {companyContacts.map((c, i) => (
+                      <option key={i} value={i}>{[c.person_name, c.mobile].filter(Boolean).join(" - ")}{c.is_primary ? " (primary)" : ""}</option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               <div className="space-y-1">

@@ -20,6 +20,7 @@
 //   3. Upserts lto_client_master, syncs crm_name back to the lead/enquiry
 //      record, and triggers client code generation.
 
+import { syncClientContact, syncClientContactByCompany } from "./clientContacts";
 import supabase from "./supabase";
 import { generateAndAssignClientCode } from "../pages/Master/ClientCodeGen";
 import { isOtherClientsGroup, resolveScByRules } from "./scAssignment";
@@ -245,13 +246,15 @@ export const syncClientOnOrderConversion = async (enquiryNo, creditTerms = {}) =
     const resolvedState = leadData?.state || enqData?.enquiry_for_state || enqData?.enquiryState || existingClient?.state || "";
     const resolvedStateCode = getStateCodeFromName(resolvedState) || existingClient?.state_code || "";
 
+    const orderMobile = leadData?.phone_number || enqData?.phone_number || enqData?.phoneNumber || "";
+    const orderEmail = leadData?.email_address || enqData?.email || "";
     const clientPayload = {
       company_name: compName,
       client_name: clientName,
       sc_name: resolvedHandlePerson,
       sales_type: targetSalesType || null,
       crm_name: assignedCrmName || null,
-      client_mobile_number: leadData?.phone_number || enqData?.phone_number || enqData?.phoneNumber || existingClient?.client_mobile_number || "",
+      client_mobile_number: orderMobile || existingClient?.client_mobile_number || "",
       state: resolvedState,
       state_code: resolvedStateCode,
       // Client Master is the source of truth: for an EXISTING client its own
@@ -267,6 +270,14 @@ export const syncClientOnOrderConversion = async (enquiryNo, creditTerms = {}) =
       credit_limit: creditLimit ? (parseFloat(creditLimit) || null) : (existingClient?.credit_limit ?? null),
     };
 
+    // The master's client_name / client_mobile_number mirror the PRIMARY
+    // contact (lto_client_contacts). For an existing client the order's
+    // person is recorded as a contact instead of overwriting that mirror.
+    if (existingClient) {
+      delete clientPayload.client_name;
+      delete clientPayload.client_mobile_number;
+    }
+
     let cmError = null;
     if (existingClient) {
       const { error: err } = await supabase.from("lto_client_master").update(clientPayload).eq("uuid", existingClient.uuid);
@@ -278,6 +289,10 @@ export const syncClientOnOrderConversion = async (enquiryNo, creditTerms = {}) =
 
     if (cmError) {
       console.error("syncClientOnOrderConversion: error syncing client_master", cmError);
+    } else {
+      const orderPerson = { name: leadData?.person_name || enqData?.sales_person_name || "", mobile: orderMobile, email: orderEmail };
+      if (existingClient) await syncClientContact(existingClient.uuid, orderPerson);
+      else await syncClientContactByCompany(compName, orderPerson);
     }
 
     // Sync assigned crm_name, and any sales_type upgrade (NBD -> NBD_CRR),

@@ -5,6 +5,8 @@ import supabase from "../../utils/supabase";
 import { PlusIcon, PencilIcon, TrashIcon } from "../../components/Icons";
 import MasterDialog from "../../components/MasterDialog";
 
+const ALWAYS_CATEGORIES = ["sc_name", "crm_name", "service_crm_name"];
+
 const Dropdowns = () => {
   const { showNotification = () => {} } = useContext(AuthContext) || {};
   const { askConfirm, confirmDialog } = useConfirmDialog();
@@ -49,7 +51,8 @@ const Dropdowns = () => {
       }
 
       setData(dropdownData);
-      const uniqueCategories = [...new Set((dropdownData || []).map((item) => item.category))];
+      // Always list the Client Master people categories so they can be managed even while empty.
+      const uniqueCategories = [...new Set([...(dropdownData || []).map((item) => item.category), ...ALWAYS_CATEGORIES])];
       setCategories(uniqueCategories);
     } catch (error) {
       console.error("Error fetching dropdowns:", error);
