@@ -124,8 +124,6 @@ export const COLUMNS = {
     UUID: 'uuid',
     CREATED_AT: 'created_at',
     COMPANY_NAME: 'company_name',
-    CLIENT_NAME: 'client_name',
-    CLIENT_MOBILE_NUMBER: 'client_mobile_number',
     STATE: 'state',
     BILLING_ADDRESS: 'billing_address',
     GST_NUMBER: 'gst_number',

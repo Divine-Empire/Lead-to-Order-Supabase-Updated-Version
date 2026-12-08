@@ -223,7 +223,7 @@ function ClientMaster() {
     if (debouncedSearch) {
       const term = `%${debouncedSearch}%`;
       q = q.or(
-        `company_name.ilike.${term},client_code.ilike.${term},client_name.ilike.${term},client_mobile_number.ilike.${term},gst_number.ilike.${term},state.ilike.${term},company_group_name.ilike.${term},sc_name.ilike.${term},crm_name.ilike.${term}${contactMatchIds.length ? `,uuid.in.(${contactMatchIds.join(",")})` : ""}`
+        `company_name.ilike.${term},client_code.ilike.${term},gst_number.ilike.${term},state.ilike.${term},company_group_name.ilike.${term},sc_name.ilike.${term},crm_name.ilike.${term}${contactMatchIds.length ? `,uuid.in.(${contactMatchIds.join(",")})` : ""}`
       );
     }
     // already_in_tracker is free text ("Order Received (En-X)", "Call-
@@ -579,15 +579,10 @@ function ClientMaster() {
     }
     const firstPrimary = cleanedContacts.findIndex((c) => c.is_primary);
     cleanedContacts.forEach((c, i) => { c.is_primary = i === (firstPrimary === -1 ? 0 : firstPrimary); });
-    const primaryContact = cleanedContacts.find((c) => c.is_primary);
 
     setIsSaving(true);
     const supabaseData = {
       company_name: formData.companyName,
-      // client_name / client_mobile_number mirror the PRIMARY contact until
-      // every consumer reads lto_client_contacts directly (final cleanup batch).
-      client_name: primaryContact?.person_name || null,
-      client_mobile_number: primaryContact?.mobile || null,
       state: formData.state || null,
       billing_address: formData.billingAddress || null,
       gst_number: formData.gstNumber || null,

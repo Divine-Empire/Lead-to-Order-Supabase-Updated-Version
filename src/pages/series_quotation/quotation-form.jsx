@@ -12,6 +12,7 @@ import SpecialOfferSection from "./special-offer-section";
 import { getCompanyPrefix, getNextQuotationNumber, isValidSalesTypePrefix } from "./quotation-service";
 import { getStateCodeFromName } from "../../utils/gstStateCodes";
 import supabase from "../../utils/supabase";
+import { CONTACTS_EMBED, pickPrimary } from "../../utils/clientContacts";
 import { fetchCommonGroupsByNames } from "../../utils/itemSearch";
 import { buildRowFromName, mergeSeriesSettings } from "./series-utils";
 
@@ -98,7 +99,7 @@ const QuotationForm = ({
         while (fetchMore) {
           const { data, error } = await supabase
             .from("lto_client_master")
-            .select("company_name, billing_address, state, client_name, client_mobile_number, gst_number, state_code")
+            .select(`company_name, billing_address, state, gst_number, state_code, ${CONTACTS_EMBED}`)
             .eq("isRelevant", true)
             .range(from, from + step - 1);
 
@@ -185,8 +186,8 @@ const QuotationForm = ({
             companyDetailsMap[row.company_name] = {
               address: row.billing_address || "",
               state: row.state || "",
-              contactName: row.client_name || "",
-              contactNo: row.client_mobile_number || "",
+              contactName: pickPrimary(row.lto_client_contacts)?.person_name || "",
+              contactNo: pickPrimary(row.lto_client_contacts)?.mobile || "",
               gstin: row.gst_number || "",
               stateCode: row.state_code || "",
             };
@@ -416,7 +417,7 @@ const QuotationForm = ({
           companyName: fullRow.company_name || meta.companyName || "",
           address: fullRow.address || fullRow.location || fullRow.shipping_address || "",
           state: fullRow.state || fullRow.enquiry_for_state || "",
-          contactName: fullRow.person_name || fullRow.sales_person_name || fullRow.sales_coordinator_name || fullRow.client_name || meta.contactName || "",
+          contactName: fullRow.person_name || fullRow.sales_person_name || fullRow.sales_coordinator_name || meta.contactName || "",
           contactNo: fullRow.phone_number || meta.contactNo || "",
           gstin: fullRow.gst_number || "",
           shipTo: fullRow.shipping_address || "",

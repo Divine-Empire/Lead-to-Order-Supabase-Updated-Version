@@ -69,7 +69,6 @@ export const syncClientOnOrderConversion = async (enquiryNo, creditTerms = {}) =
 
     resolvedHandlePerson = leadData?.sc_name || leadData?.handle_person || enqData?.sales_coordinator_name || "";
 
-    const clientName = leadData?.person_name || leadData?.salesperson_name || enqData?.sales_person_name || enqData?.sales_coordinator_name || enqData?.scName || "";
     const compName = (leadData?.company_name || enqData?.company_name || enqData?.companyName || "").trim();
 
     if (!compName) {
@@ -79,7 +78,7 @@ export const syncClientOnOrderConversion = async (enquiryNo, creditTerms = {}) =
 
     const { data: clientMatches } = await supabase
       .from("lto_client_master")
-      .select("uuid, company_name, crm_name, company_group_name, sales_type, sc_name, state, state_code, client_mobile_number, billing_address, gst_number, credit_days, credit_limit")
+      .select("uuid, company_name, crm_name, company_group_name, sales_type, sc_name, state, state_code, billing_address, gst_number, credit_days, credit_limit")
       .ilike("company_name", compName)
       .limit(1);
     const existingClient = clientMatches && clientMatches.length > 0 ? clientMatches[0] : null;
@@ -250,11 +249,9 @@ export const syncClientOnOrderConversion = async (enquiryNo, creditTerms = {}) =
     const orderEmail = leadData?.email_address || enqData?.email || "";
     const clientPayload = {
       company_name: compName,
-      client_name: clientName,
       sc_name: resolvedHandlePerson,
       sales_type: targetSalesType || null,
       crm_name: assignedCrmName || null,
-      client_mobile_number: orderMobile || existingClient?.client_mobile_number || "",
       state: resolvedState,
       state_code: resolvedStateCode,
       // Client Master is the source of truth: for an EXISTING client its own
@@ -269,14 +266,6 @@ export const syncClientOnOrderConversion = async (enquiryNo, creditTerms = {}) =
       credit_days: creditDays ? (parseInt(creditDays, 10) || null) : (existingClient?.credit_days ?? null),
       credit_limit: creditLimit ? (parseFloat(creditLimit) || null) : (existingClient?.credit_limit ?? null),
     };
-
-    // The master's client_name / client_mobile_number mirror the PRIMARY
-    // contact (lto_client_contacts). For an existing client the order's
-    // person is recorded as a contact instead of overwriting that mirror.
-    if (existingClient) {
-      delete clientPayload.client_name;
-      delete clientPayload.client_mobile_number;
-    }
 
     let cmError = null;
     if (existingClient) {

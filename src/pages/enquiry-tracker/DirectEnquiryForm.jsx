@@ -239,8 +239,8 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
 
             detailsMap[company.company_name] = {
               uuid: company.uuid,
-              phoneNumber: company.client_mobile_number || "",
-              salesPersonName: company.client_name || "",
+              phoneNumber: "",
+              salesPersonName: "",
               location: company.billing_address || "",
               gstNumber: company.gst_number || "",
               enquiryState: company.state || "",
@@ -531,8 +531,6 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
               company_group_name: newCallTrackerData.groupName || null,
               state: enquiryFormData.enquiryState || null,
               state_code: newCallTrackerData.stateCode || null,
-              client_name: newCallTrackerData.salesPersonName || null,
-              client_mobile_number: newCallTrackerData.phoneNumber || null,
               billing_address: newCallTrackerData.location || null,
               gst_number: newCallTrackerData.gstNumber || null,
               sc_name: assignedScName || null,

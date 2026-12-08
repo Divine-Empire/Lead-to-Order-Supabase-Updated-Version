@@ -358,6 +358,7 @@ function ExcelImportModal({ onClose, onSaved }) {
       });
 
       const newCompanies = [];
+      const newCompanyPeople = [];
       const existingUpdates = [];
 
       [...byCompany.values()].forEach((r) => {
@@ -381,11 +382,10 @@ function ExcelImportModal({ onClose, onSaved }) {
           if (!existing.sales_type && r.sales_type) updatePayload.sales_type = r.sales_type;
           existingUpdates.push({ uuid: existing.uuid, payload: updatePayload, person: { name: r.person_name, mobile: r.phone_number, email: r.email_address } });
         } else {
+          newCompanyPeople.push({ name: r.person_name, mobile: r.phone_number, email: r.email_address });
           newCompanies.push({
             company_name: r.company_name,
             company_group_name: r.company_group_name || null,
-            client_name: r.person_name || null,
-            client_mobile_number: r.phone_number || null,
             state: r.state || null,
             state_code: getStateCodeFromName(r.state),
             billing_address: r.address || null,
@@ -405,11 +405,13 @@ function ExcelImportModal({ onClose, onSaved }) {
         for (let i = 0; i < newCompanies.length; i += CM_BATCH) {
           const chunk = newCompanies.slice(i, i + CM_BATCH);
           setSaveProgress(`Adding new clients (${Math.min(i + chunk.length, newCompanies.length)} of ${newCompanies.length})...`);
-          const { data: inserted, error: cmErr } = await supabase.from("lto_client_master").insert(chunk).select("uuid, client_name, client_mobile_number");
+          const { data: inserted, error: cmErr } = await supabase.from("lto_client_master").insert(chunk).select("uuid");
           if (cmErr) console.error("Error syncing new client_master during bulk import:", cmErr);
+          // PostgREST returns inserted rows in insert order, so index i maps to chunk[i].
           const contactRows = (inserted || [])
-            .filter((c) => (c.client_name || "").trim() || (c.client_mobile_number || "").trim())
-            .map((c) => ({ client_id: c.uuid, person_name: c.client_name || null, mobile: c.client_mobile_number || null, is_primary: true }));
+            .map((c, idx) => ({ c, p: newCompanyPeople[i + idx] }))
+            .filter(({ p }) => p && ((p.name || "").trim() || (p.mobile || "").trim()))
+            .map(({ c, p }) => ({ client_id: c.uuid, person_name: (p.name || "").trim() || null, mobile: (p.mobile || "").trim() || null, email: (p.email || "").trim() || null, is_primary: true }));
           if (contactRows.length) {
             const { error: ctErr } = await supabase.from("lto_client_contacts").insert(contactRows);
             if (ctErr) console.error("Error creating contacts during bulk import:", ctErr);
@@ -888,8 +890,8 @@ function Leads() {
       ...prev,
       companyName: compName,
       groupName: matchedRecord?.company_group_name || prev.groupName,
-      salespersonName: primary?.person_name || matchedRecord?.client_name || prev.salespersonName,
-      phoneNumber: primary?.mobile || matchedRecord?.client_mobile_number || prev.phoneNumber,
+      salespersonName: primary?.person_name || prev.salespersonName,
+      phoneNumber: primary?.mobile || prev.phoneNumber,
       email: primary?.email || prev.email,
       state: matchedRecord?.state || prev.state,
       address: matchedRecord?.billing_address || prev.address,
@@ -1044,8 +1046,6 @@ function Leads() {
           const newClientPayload = {
             company_name: compNameTrimmed,
             company_group_name: formData.groupName ? formData.groupName.trim() : null,
-            client_name: formData.salespersonName ? formData.salespersonName.trim() : null,
-            client_mobile_number: formData.phoneNumber ? formData.phoneNumber.trim() : null,
             state: formData.state ? formData.state.trim() : null,
             state_code: getStateCodeFromName(formData.state),
             billing_address: formData.address ? formData.address.trim() : null,

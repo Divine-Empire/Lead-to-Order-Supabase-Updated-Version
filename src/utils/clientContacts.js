@@ -2,9 +2,17 @@ import supabase from "./supabase";
 import { fetchAllRows } from "./fetchAllRows";
 
 // Helpers around lto_client_contacts (the persons of a client company).
-// lto_client_master.client_name / client_mobile_number still mirror the
-// PRIMARY contact until the final cleanup batch, so screens that only read
-// the master keep working.
+// lto_client_master no longer has client_name / client_mobile_number: read
+// the persons through CONTACTS_EMBED + pickPrimary.
+
+// PostgREST embed to append to a lto_client_master select.
+export const CONTACTS_EMBED = "lto_client_contacts(person_name, mobile, email, is_primary, created_at)";
+
+// Primary contact of an embedded list (falls back to the oldest person).
+export const pickPrimary = (list) => {
+  const rows = Array.isArray(list) ? list : [];
+  return rows.find((c) => c.is_primary) || [...rows].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))[0] || null;
+};
 
 const digits = (v) => String(v || "").replace(/\D/g, "");
 const sameMobile = (a, b) => {

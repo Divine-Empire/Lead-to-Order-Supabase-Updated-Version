@@ -4,6 +4,7 @@ import { useState, useContext, useEffect } from "react"
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom"
 import { AuthContext } from "../../App"
 import supabase from "../../utils/supabase"
+import { CONTACTS_EMBED, pickPrimary } from "../../utils/clientContacts"
 import ItemNameInput from "../../components/ItemNameInput";
 import SearchableDropdown from "../../components/SearchableDropdown"
 import { toDbPersons } from "../../utils/assignToPerson"
@@ -135,7 +136,7 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
       while (fetchMore) {
         const { data: pageData, error } = await supabase
           .from("lto_client_master")
-          .select("company_name, client_name, client_mobile_number, state, billing_address, gst_number")
+          .select(`company_name, state, billing_address, gst_number, ${CONTACTS_EMBED}`)
           .not("company_name", "is", null)
           .range(from, from + step - 1);
 
@@ -158,8 +159,8 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
           if (row.company_name) {
             companies.push(row.company_name)
             detailsMap[row.company_name] = {
-              salesPerson: row.client_name || "",
-              phoneNumber: row.client_mobile_number || "",
+              salesPerson: pickPrimary(row.lto_client_contacts)?.person_name || "",
+              phoneNumber: pickPrimary(row.lto_client_contacts)?.mobile || "",
               billingAddress: row.billing_address || "",
               gstNumber: row.gst_number || "",
             }
@@ -219,7 +220,7 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
             setScName(data.sc_name || data.SC_Name || "")
             setCompanyName(compName)
             setPhoneNumber(data.Phone_Number || data.phone_number || "")
-            setSalesPersonName(data.person_name || data.Person_Name || data.client_name || "")
+            setSalesPersonName(data.person_name || data.Person_Name || "")
 
             let billingAddr = data.Location || data.location || "";
             if (compName) {
