@@ -1,15 +1,15 @@
 import { useState } from "react";
 import {
   MAX_PDF_COLUMNS,
+  PDF_LEAD_OPTIONS,
   PDF_BAND_OPTIONS,
-  PDF_TAIL_OPTIONS,
   DEFAULT_PDF_COLUMNS,
   isBandColumn,
   pdfColumnCount,
 } from "./pdf-columns";
 
 // "PDF Columns" button + checklist. At most MAX_PDF_COLUMNS series columns
-// (each is printed in Lite and in Ultra Tough); GST / Qty / Units are free.
+// (each is printed in Lite and in Ultra Tough); Item Name / GST % / Units are free.
 export default function PdfColumnPicker({ hiddenColumns, setHiddenColumns }) {
   const [open, setOpen] = useState(false);
   const selected = Array.isArray(hiddenColumns?.pdfColumns) ? hiddenColumns.pdfColumns : DEFAULT_PDF_COLUMNS;
@@ -59,11 +59,12 @@ export default function PdfColumnPicker({ hiddenColumns, setHiddenColumns }) {
           <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
           <div className="absolute right-0 z-20 mt-1 w-64 rounded-md border border-gray-300 bg-white p-2 shadow-lg">
             <p className="px-2 pb-1 text-xs text-gray-500">
-              Pick up to {MAX_PDF_COLUMNS} columns for each series. They print in both Lite Plus and Ultra Tough.
+              Pick up to {MAX_PDF_COLUMNS} columns per series; they print in both Lite Plus and Ultra Tough. Item Name, GST % and Units are shown once.
             </p>
+            <p className="px-2 pt-1 text-[11px] font-semibold text-gray-500">Before the series (shown once)</p>
+            {PDF_LEAD_OPTIONS.map(option)}
+            <p className="px-2 pt-2 text-[11px] font-semibold text-gray-500">In each series</p>
             {PDF_BAND_OPTIONS.map(option)}
-            <p className="px-2 pt-2 text-[11px] font-semibold text-gray-500">After the series</p>
-            {PDF_TAIL_OPTIONS.map(option)}
           </div>
         </>
       )}

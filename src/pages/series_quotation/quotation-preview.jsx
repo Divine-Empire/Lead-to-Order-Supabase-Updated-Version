@@ -7,38 +7,48 @@ import {
   DownloadIcon,
 } from "../../components/Icons";
 import { putFreightLast } from "../../utils/quotationItemsOrder";
-import { SERIES, getSeries, isSimpleItem, computeSeriesSummary, summaryRows } from "./series-utils";
+import { SERIES, getSeries, isSimpleItem, computeSeriesSummary, summaryRows, visibleItems, isFinalization, isPicked } from "./series-utils";
 import logo from "../../assests/WhatsApp Image 2025-05-14 at 4.11.43 PM.jpeg";
 import maniquipLogo from "../../assests/maniquip-logo-screenshot.png";
 import { useCompressedImage, imageCandidates, isHttpUrl } from "./image-service";
-import { resolvePdfColumns } from "./pdf-columns";
+import { resolvePdfColumns, COL_WEIGHT, COL_LABEL } from "./pdf-columns";
 
 const money = (v) => `${v < 0 ? "-" : ""}₹${Math.abs(Number(v || 0)).toFixed(2)}`;
 
 const BAND_HEAD = { lite: "bg-[#F0F6FC] text-[#174D7C]", ultra: "bg-[#DCFCE7] text-[#166534]" };
 
-// Same layout and columns as the PDF (see pdf-columns.js): S No., then Lite
-// Plus and Ultra Tough side by side (each with its own item name / code), then
-// GST % / Qty / Units, with each series' total under its band.
+// Same layout and columns as the PDF (see pdf-columns.js): S No. and the common
+// Item Name, then Lite Plus and Ultra Tough side by side, then GST % / Qty / Units,
+// with each series' total under its band. Column widths are fixed (table-layout:
+// fixed), so long text wraps inside its column instead of widening it.
 function SeriesItemsTable({ quotationData, hiddenColumns, specialDiscount }) {
-  const items = putFreightLast(quotationData.items || []);
+  const finalization = isFinalization(quotationData.quotationMode);
+  // Finalization: only the items / series ticked in the form are shown.
+  const items = visibleItems(putFreightLast(quotationData.items || []), quotationData.quotationMode);
   const normal = items.filter((i) => !isSimpleItem(i));
   const simple = items.filter(isSimpleItem);
-  const { bandCols: cols, tailCols: tail } = resolvePdfColumns(hiddenColumns);
-  const labels = {
-    sno: "S No.", item: "Item / Code", gst: "GST %", qty: "Qty", units: "Units",
-    spec: "Technical Spec", rate: "Rate", disc: "Disc %", flat: "Flat Disc", amount: "Amount",
-    remarks: "Remarks", image: "Image", video: "Video",
-  };
+  const { leadCols: lead, bandCols: cols, tailCols: tail } = resolvePdfColumns(hiddenColumns);
+  const labels = COL_LABEL;
+  const widthOrder = [...lead, ...SERIES.flatMap(() => cols), ...tail];
+  const totalWeight = widthOrder.reduce((sum, c) => sum + COL_WEIGHT[c], 0);
 
   const summaryOptions = { isIGST: Boolean(quotationData.isIGST), specialDiscount };
   const rowsBySeries = Object.fromEntries(
     SERIES.map(({ key }) => [key, summaryRows(computeSeriesSummary(items, key, summaryOptions), summaryOptions.isIGST, hiddenColumns || {})])
   );
-  const footerIds = ["subtotal", "flat", "igst", "cgst", "sgst", "special", "grand"].filter((id) =>
-    SERIES.some(({ key }) => rowsBySeries[key].some((r) => r.id === id))
-  );
-  const cell = "p-2 border align-top";
+  const finalRows = finalization ? summaryRows(computeSeriesSummary(items, "final", summaryOptions), summaryOptions.isIGST, hiddenColumns || {}) : [];
+  const footerIds = finalization
+    ? []
+    : ["subtotal", "flat", "igst", "cgst", "sgst", "special", "grand"].filter((id) =>
+        SERIES.some(({ key }) => rowsBySeries[key].some((r) => r.id === id))
+      );
+  const cell = "p-2 border align-top break-words";
+  const leadCell = (item, col, rowNo, empty) => {
+    if (col === "sno") return rowNo;
+    if (col === "gst") return `${item.gst || 0}%`;
+    if (col === "units") return item.units || "Nos";
+    return item.name || empty;
+  };
   const tailCell = (item, col) => {
     if (col === "gst") return `${item.gst || 0}%`;
     if (col === "qty") return Number(item.qty) || 0;
@@ -51,10 +61,13 @@ function SeriesItemsTable({ quotationData, hiddenColumns, specialDiscount }) {
 
   return (
     <div className="mt-4 overflow-x-auto">
-      <table className="w-full border-collapse text-sm text-black [&_th]:border-[#cccccc] [&_td]:border-[#cccccc]">
+      <table className="w-full table-fixed border-collapse text-sm text-black [&_th]:border-[#cccccc] [&_td]:border-[#cccccc]">
+        <colgroup>
+          {widthOrder.map((c, i) => <col key={i} style={{ width: `${((COL_WEIGHT[c] / totalWeight) * 100).toFixed(3)}%` }} />)}
+        </colgroup>
         <thead>
           <tr className="border bg-[#f8f9fa]">
-            <th className="p-2 text-left border" />
+            <th colSpan={lead.length} className="p-2 text-left border" />
             {SERIES.map((series) => (
               <th key={series.key} colSpan={cols.length} className={`p-2 text-center border border-l-2 border-l-[#9ca3af] ${BAND_HEAD[series.key]}`}>
                 <div className="font-semibold">{series.title}</div>
@@ -64,10 +77,10 @@ function SeriesItemsTable({ quotationData, hiddenColumns, specialDiscount }) {
             {tail.length > 0 && <th colSpan={tail.length} className="p-2 border border-l-2 border-l-[#9ca3af]" />}
           </tr>
           <tr className="border bg-[#f8f9fa]">
-            <th className="p-2 text-left border">{labels.sno}</th>
+            {lead.map((c) => <th key={c} className="p-2 text-left border break-words">{labels[c]}</th>)}
             {SERIES.map((series) =>
               cols.map((c, idx) => (
-                <th key={`${series.key}-${c}`} className={`p-2 text-left border ${idx === 0 ? "border-l-2 border-l-[#9ca3af]" : ""} ${BAND_HEAD[series.key]}`}>
+                <th key={`${series.key}-${c}`} className={`p-2 text-left border break-words ${idx === 0 ? "border-l-2 border-l-[#9ca3af]" : ""} ${BAND_HEAD[series.key]}`}>
                   {labels[c]}
                 </th>
               ))
@@ -80,29 +93,23 @@ function SeriesItemsTable({ quotationData, hiddenColumns, specialDiscount }) {
         <tbody>
           {normal.map((item, index) => (
             <tr key={item.id} className="border">
-              <td className={cell}>{index + 1}</td>
+              {lead.map((c) => <td key={c} className={cell}>{leadCell(item, c, index + 1, "—")}</td>)}
               {SERIES.map(({ key }) => {
                 const sr = getSeries(item, key);
-                const offered = Number(sr.rate) > 0 || Boolean(sr.name);
+                const offered = (Number(sr.rate) > 0 || Boolean(sr.name)) && (!finalization || isPicked(item, key));
                 return cols.map((c, idx) => {
                   let content = "—";
-                  if (c === "item") {
-                    content = sr.name ? (
-                      <span>
-                        <span className="block">{sr.name}</span>
-                        <span className="block font-mono text-xs text-gray-600">{sr.code || "No code"}</span>
-                      </span>
-                    ) : offered ? item.name || "—" : "—";
+                  if (finalization && !offered) {
+                    content = "—"; // not finalised in this series
                   } else if (c === "spec") {
                     content = <span className="whitespace-pre-line">{sr.spec || "—"}</span>;
                   } else if (c === "remarks") {
                     content = <span className="whitespace-pre-line">{sr.remarks || "—"}</span>;
-                  } else if (c === "image") {
-                    content = <PreviewImage link={sr.image} />;
-                  } else if (c === "video") {
-                    content = <VideoButton link={sr.video} />;
+                  } else if (c === "media") {
+                    content = <MediaCell image={sr.image} video={sr.video} />;
                   } else if (offered) {
-                    if (c === "rate") content = money(sr.rate);
+                    if (c === "qty") content = Number(item.qty) || 0;
+                    else if (c === "rate") content = money(sr.rate);
                     else if (c === "disc") content = `${sr.discount || 0}%`;
                     else if (c === "flat") content = money(sr.flatDiscount);
                     else if (c === "amount") content = money(sr.amount);
@@ -115,11 +122,11 @@ function SeriesItemsTable({ quotationData, hiddenColumns, specialDiscount }) {
           ))}
           {simple.map((item, i) => (
             <tr key={item.id} className="border bg-[#9ca3af] text-black">
-              <td className={cell}>{normal.length + i + 1}</td>
+              {lead.map((c) => <td key={c} className={cell}>{leadCell(item, c, normal.length + i + 1, "")}</td>)}
               {cols.map((c, idx) => {
                 let content = "";
-                if (c === "item") content = item.name || "";
-                else if (c === "spec") content = item.description || "";
+                if (c === "spec") content = item.description || "";
+                else if (c === "qty") content = Number(item.qty) || 0;
                 else if (c === "rate") content = money(item.rate);
                 else if (c === "disc") content = `${item.discount || 0}%`;
                 else if (c === "flat") content = money(item.flatDiscount);
@@ -131,11 +138,21 @@ function SeriesItemsTable({ quotationData, hiddenColumns, specialDiscount }) {
             </tr>
           ))}
         </tbody>
+        {finalization && finalRows.length > 0 && (
+          <tfoot>
+            {finalRows.map((r) => (
+              <tr key={r.id} className={`border ${r.bold ? "bg-[#F0F6FC] font-bold" : ""}`}>
+                <td colSpan={widthOrder.length - 2} className="p-2 text-right border">{r.label}</td>
+                <td colSpan={2} className="p-2 border">{money(r.value)}</td>
+              </tr>
+            ))}
+          </tfoot>
+        )}
         {footerIds.length > 0 && (
           <tfoot>
             {footerIds.map((id, rowIdx) => (
               <tr key={id} className="border">
-                {rowIdx === 0 && <td rowSpan={footerIds.length} className="p-2 border bg-[#f8f9fa]" />}
+                {rowIdx === 0 && <td rowSpan={footerIds.length} colSpan={lead.length} className="p-2 border bg-[#f8f9fa]" />}
                 {SERIES.map(({ key }) => {
                   const row = rowsBySeries[key].find((r) => r.id === id);
                   const labelRow = SERIES.map(({ key: k }) => rowsBySeries[k].find((r) => r.id === id)).find(Boolean);
@@ -186,6 +203,17 @@ function PreviewImage({ link }) {
   );
 }
 
+// Media column: the image (opens in a new tab) with the video button under it.
+function MediaCell({ image, video }) {
+  if (!isHttpUrl(image) && !isHttpUrl(video)) return "—";
+  return (
+    <div className="flex flex-col items-start gap-1.5">
+      {isHttpUrl(image) && <PreviewImage link={image} />}
+      {isHttpUrl(video) && <VideoButton link={video} />}
+    </div>
+  );
+}
+
 // Video: just a button that opens the link in a new tab (same as in the PDF).
 function VideoButton({ link }) {
   if (!isHttpUrl(link)) return "—";
@@ -198,7 +226,17 @@ function VideoButton({ link }) {
 
 // Amount in words + grand total for each series.
 function SeriesWords({ quotationData, specialDiscount, numberToWords }) {
-  const items = quotationData.items || [];
+  const items = visibleItems(quotationData.items || [], quotationData.quotationMode);
+  if (isFinalization(quotationData.quotationMode)) {
+    const { grand } = computeSeriesSummary(items, "final", { isIGST: Boolean(quotationData.isIGST), specialDiscount });
+    return (
+      <div className="mt-4">
+        <p className="font-bold">Amount Chargeable (in words)</p>
+        <p>{grand > 0 ? numberToWords(grand) : "Zero Only"}</p>
+        <p className="mt-1 text-lg font-bold">Grand Total: {money(grand)}</p>
+      </div>
+    );
+  }
   return (
     <div className="grid grid-cols-2 gap-4 mt-4">
       {SERIES.map(({ key, title }) => {

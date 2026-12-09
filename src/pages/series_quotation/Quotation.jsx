@@ -16,7 +16,7 @@ import { loadQuotationDataByNumber } from "../../utils/quotationDataLoader";
 import { putPackagingAndFreightLast } from "../../utils/quotationItemsOrder";
 import ModalAlert from "../../components/ModalAlert";
 import LoadingSpinner from "../../components/LoadingSpinner";
-import { toItemRows, mergeSavedSeriesRows } from "./series-utils";
+import { toItemRows, mergeSavedSeriesRows, visibleItems, computeSeriesSummary, isFinalization, MODE_COMPARISON, MODE_FINALIZATION } from "./series-utils";
 import PdfColumnPicker from "./PdfColumnPicker";
 import { DEFAULT_PDF_COLUMNS } from "./pdf-columns";
 
@@ -469,6 +469,14 @@ function Quotation() {
           taxableAmount + cgstAmt + sgstAmt - (Number(specialDiscount) || 0);
       }
 
+      // Finalization revision: one total over the ticked items / series only.
+      const finalization = isFinalization(quotationData.quotationMode);
+      if (finalization) {
+        grandTotal = computeSeriesSummary(visibleItems(quotationData.items, MODE_FINALIZATION), "final", {
+          isIGST: Boolean(quotationData.isIGST),
+          specialDiscount,
+        }).grand;
+      }
       const finalGrandTotal = Math.max(0, grandTotal).toFixed(2);
 
       // Helper to create next revision value based on a base number
@@ -589,6 +597,7 @@ function Quotation() {
           ifsc_code: quotationData.ifscCode || null,
           special_offer: specialOffersString || null,
           grand_total: parseFloat(finalGrandTotal) || 0,
+          quotation_mode: finalization ? MODE_FINALIZATION : MODE_COMPARISON,
         };
 
         const { data, error } = await supabase
@@ -629,7 +638,7 @@ function Quotation() {
       if (authoritativeQuotationId) {
         const itemsPayload = putPackagingAndFreightLast(quotationData.items || [])
           .filter((it) => it && (it.name || it.code || Number(it.amount) > 0))
-          .flatMap((it, groupNo) => toItemRows(it, groupNo))
+          .flatMap((it, groupNo) => toItemRows(it, groupNo, quotationData.quotationMode))
           .map((row, index) => ({
             quotation_id: authoritativeQuotationId,
             quotation_no: authoritativeQuotationNo,
@@ -765,7 +774,31 @@ function Quotation() {
             >
               Preview
             </button>
-            <div className="ml-auto flex items-center px-2">
+            <div className="ml-auto flex items-center gap-3 px-2">
+              {isRevising && (
+                <div className="flex items-center gap-2" role="group" aria-label="Revision type">
+                  <span className="text-xs text-gray-500">Revision for</span>
+                  <div className="inline-flex overflow-hidden rounded-md border border-gray-300 text-sm">
+                    {[
+                      { id: MODE_COMPARISON, label: "Comparison" },
+                      { id: MODE_FINALIZATION, label: "Item finalization" },
+                    ].map((m) => {
+                      const active = (quotationData.quotationMode || MODE_COMPARISON) === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setQuotationData((prev) => ({ ...prev, quotationMode: m.id }))}
+                          className={`px-3 py-1 ${active ? "brand-gradient text-white" : "bg-white text-gray-600 hover:bg-gray-50"}`}
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <PdfColumnPicker hiddenColumns={hiddenColumns} setHiddenColumns={setHiddenColumns} />
             </div>
           </div>

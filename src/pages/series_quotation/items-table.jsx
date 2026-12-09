@@ -13,6 +13,10 @@ import {
   isSimpleItem,
   computeSeriesSummary,
   summaryRows,
+  hasSeries,
+  isFinalization,
+  isPicked,
+  setPick,
 } from "./series-utils";
 
 // Fixed width (px) of the sticky S No. column, so the item column can sit after it.
@@ -153,6 +157,7 @@ const ItemsTable = ({
   const hideVideo = hide("hideVideo");
 
   const [showDropdown, setShowDropdown] = useState(false);
+  const finalization = isFinalization(quotationData.quotationMode);
 
   const items = quotationData.items || [];
   const normalItems = items.filter((i) => !isSimpleItem(i));
@@ -211,6 +216,18 @@ const ItemsTable = ({
     SERIES.some(({ key }) => rowsBySeries[key].some((r) => r.id === id))
   );
 
+  // Finalization: tick / untick one item's series, or a whole series band.
+  const pickItem = (id, key, value) =>
+    setQuotationData((prev) => ({ ...prev, items: prev.items.map((i) => (i.id === id ? setPick(i, key, value) : i)) }));
+  const offeredIn = (key) => normalItems.filter((i) => hasSeries(getSeries(i, key)));
+  const pickedCount = (key) => offeredIn(key).filter((i) => isPicked(i, key)).length;
+  const pickBand = (key, value) =>
+    setQuotationData((prev) => ({
+      ...prev,
+      items: prev.items.map((i) => (isSimpleItem(i) || !hasSeries(getSeries(i, key)) ? i : setPick(i, key, value))),
+    }));
+  const finalGrand = computeSeriesSummary(items, "final", summaryOptions).grand;
+
   const removeItem = (id) => {
     setQuotationData((prev) => {
       const newItems = prev.items.filter((i) => i.id !== id);
@@ -252,6 +269,18 @@ const ItemsTable = ({
       if (col === "item") {
         cells.push(
           <td key={`${key}-item`} className={`${cell} ${border(idx)}`}>
+            {finalization && hasSeries(s) && (
+              <label className="mb-1 flex cursor-pointer items-center gap-1.5 text-xs font-medium text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={isPicked(item, key)}
+                  onChange={(e) => pickItem(item.id, key, e.target.checked)}
+                  className="h-4 w-4 rounded text-primary"
+                  aria-label={`Finalise ${SERIES.find((x) => x.key === key).title} for item ${index + 1}`}
+                />
+                Final
+              </label>
+            )}
             {s.name ? (
               <div className="w-48">
                 <span className="block text-sm text-gray-900">{s.name}</span>
@@ -591,6 +620,19 @@ const ItemsTable = ({
                 {SERIES.map((series) => (
                   <th key={series.key} colSpan={bandSpan} className={`px-3 py-2 text-center border-l border-gray-200 ${BAND[series.key].head}`}>
                     <div className="text-sm font-semibold tracking-wide">{series.title}</div>
+                    {finalization && (
+                      <label className="mt-1 inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 rounded"
+                          checked={offeredIn(series.key).length > 0 && pickedCount(series.key) === offeredIn(series.key).length}
+                          ref={(el) => { if (el) el.indeterminate = pickedCount(series.key) > 0 && pickedCount(series.key) < offeredIn(series.key).length; }}
+                          onChange={(e) => pickBand(series.key, e.target.checked)}
+                          aria-label={`Select all items in ${series.title}`}
+                        />
+                        Select all
+                      </label>
+                    )}
                     <div className="text-xs font-normal">
                       {[series.note, series.warranty].filter(Boolean).join(" · ")}
                     </div>
@@ -663,6 +705,14 @@ const ItemsTable = ({
             </tfoot>
           </table>
         </div>
+
+        {finalization && (
+          <div className="flex justify-end">
+            <div className="w-full max-w-md rounded-md border border-primary bg-brand-50/60 px-4 py-2 text-sm font-semibold">
+              Final grand total (ticked items only): <span className="tabular-nums">₹{money(finalGrand)}</span>
+            </div>
+          </div>
+        )}
 
         {/* Special discount (deducted from each series' grand total) + total qty */}
         <div className="flex justify-end">

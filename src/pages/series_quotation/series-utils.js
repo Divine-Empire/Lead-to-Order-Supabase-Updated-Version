@@ -61,6 +61,29 @@ export const getSeries = (item, key) => {
   return emptySeries();
 };
 
+// ---- Comparison / Finalization (revision) -------------------------------------
+// "comparison" (default): both series of every item are shown and totalled per
+// series. "finalization": the user ticks, per item and per series, what the client
+// finalised (item.pick = { lite, ultra }). Only ticked series are shown, saved and
+// totalled (one combined grand total); an item with nothing ticked is dropped.
+export const MODE_COMPARISON = "comparison";
+export const MODE_FINALIZATION = "finalization";
+export const isFinalization = (mode) => mode === MODE_FINALIZATION;
+
+export const isPicked = (item, key) => Boolean(item?.pick?.[key]);
+
+// Rows that take part in the quotation for this mode (Freight / Packaging always do).
+export const visibleItems = (items, mode) =>
+  isFinalization(mode)
+    ? (items || []).filter((i) => isSimpleItem(i) || SERIES.some(({ key }) => isPicked(i, key) && hasSeries(getSeries(i, key))))
+    : items || [];
+
+// Tick / untick one series of one item.
+export const setPick = (item, key, value) => ({
+  ...item,
+  pick: { lite: isPicked(item, "lite"), ultra: isPicked(item, "ultra"), [key]: Boolean(value) },
+});
+
 // Writes the derived flat fields (simple items are returned untouched).
 export const withDerived = (item) => {
   if (isSimpleItem(item)) return item;
@@ -164,7 +187,7 @@ export const buildRowFromName = ({ id, name, qty, group, nob }) => {
 // lto_make_quotation_items rows for one quotation item. A normal item gives one
 // row per offered series (Lite, UT) with that series' own item name / code,
 // linked by series_group so a revision can put them back on one row.
-export const toItemRows = (it, groupNo) => {
+export const toItemRows = (it, groupNo, mode = MODE_COMPARISON) => {
   if (isSimpleItem(it)) {
     return [{
       item_code: it.code || null, item_name: it.name || "Item", technical_specs: it.description || null,
@@ -177,6 +200,7 @@ export const toItemRows = (it, groupNo) => {
   return SERIES.map(({ key, type }) => {
     const s = getSeries(it, key);
     if (!hasSeries(s)) return null;
+    if (isFinalization(mode) && !isPicked(it, key)) return null; // unticked = not saved
     return {
       item_code: s.code || it.code || null, item_name: s.name || it.name || "Item", technical_specs: s.spec || null,
       remarks: s.remarks || null, type, quantity: num(it.qty), unit: it.units || "Nos",
@@ -226,9 +250,11 @@ export const computeSeriesSummary = (items, key, { isIGST = false, specialDiscou
   let igst = 0;
   (items || []).forEach((item) => {
     const simple = isSimpleItem(item);
-    const amount = simple ? num(item.amount) : num(getSeries(item, key).amount);
+    // key "final" (finalization mode) = every ticked series of every item.
+    const keys = key === "final" ? SERIES.map((x) => x.key).filter((k) => isPicked(item, k)) : [key];
+    const amount = simple ? num(item.amount) : keys.reduce((sum, k) => sum + num(getSeries(item, k).amount), 0);
     subtotal += amount;
-    flat += simple ? num(item.flatDiscount) : num(getSeries(item, key).flatDiscount);
+    flat += simple ? num(item.flatDiscount) : keys.reduce((sum, k) => sum + num(getSeries(item, k).flatDiscount), 0);
     const rate = num(item.gst);
     if (amount <= 0 || rate <= 0) return;
     if (isIGST) igst += (amount * rate) / 100;
