@@ -32,6 +32,9 @@ export const itemErrorMessage = (err) => {
   const msg = err?.message || String(err || "");
   const dup = msg.match(/DUPLICATE_CODE:(.*)$/);
   if (dup) return `This item code is already used by "${dup[1].trim()}".`;
+  const neg = msg.match(/NEGATIVE_RATE:(.*)$/);
+  if (neg) return `Rate cannot be negative ("${neg[1].trim()}").`;
+  if (msg.includes("NO_CHANGES")) return "There is nothing to update.";
   if (msg.includes("ITEM_NOT_FOUND")) return "This item no longer exists. Please refresh.";
   if (err?.code === "23505" && msg.includes("item_name")) return "An item with this name already exists.";
   return msg;
@@ -46,6 +49,18 @@ export async function addItem({ name, code, unit, updatedBy }) {
   });
   if (error) throw error;
   return data; // new item uuid
+}
+
+// Bulk Rate / Reseller Rate update (Database/60_item_bulk_rate_update.sql): the whole batch is one
+// transaction -- if any item fails nothing is changed. Each changed item is logged (old -> new,
+// user's full name, IST timestamp). changes: [{ uuid, rate?, reseller_rate? }]; returns how many changed.
+export async function bulkUpdateItemRates(changes, updatedBy) {
+  const { data, error } = await supabase.rpc("lto_bulk_update_item_rates", {
+    p_changes: changes,
+    p_updated_by: updatedBy || null,
+  });
+  if (error) throw error;
+  return data;
 }
 
 const ITEM_DETAIL_COLS =

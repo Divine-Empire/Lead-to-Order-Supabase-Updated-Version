@@ -6,8 +6,7 @@ import { PAGES } from "../../constants/pageAccess";
 
 // Sub-master Components
 import ClientMaster from "./ClientMaster";
-import ScDistributionMaster from "./ScDistributionMaster";
-import CREMgmt from "./CREMgmt";
+import ScCrmDistribution from "./ScCrmDistribution";
 import Dropdowns from "./Dropdowns";
 import Consignors from "./Consignors";
 import Items from "./Items";
@@ -21,7 +20,13 @@ export default function Master() {
   const { canAccess = () => false } = authContext;
 
   // Resolve current tab (default to 'client' or alias 'tat')
-  const currentTab = !substage ? "client" : substage === "tat" ? "tat-config" : substage;
+  const currentTab = !substage
+    ? "client"
+    : substage === "tat"
+      ? "tat-config"
+      : substage === "sc-distribution" || substage === "crm-distribution"
+        ? "sc-crm-distribution" // old URLs of the two merged sub-stages
+        : substage;
 
   useEffect(() => {
     // Proactively redirect to default substage if root /master is visited directly
@@ -55,10 +60,8 @@ export default function Master() {
     switch (currentTab) {
       case "client":
         return <ClientMaster />;
-      case "sc-distribution":
-        return <ScDistributionMaster />;
-      case "crm-distribution":
-        return <CREMgmt />;
+      case "sc-crm-distribution":
+        return <ScCrmDistribution />;
       case "dropdowns":
         return <Dropdowns />;
       case "consignors":

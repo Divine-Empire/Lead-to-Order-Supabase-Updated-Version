@@ -17,11 +17,10 @@ export const PAGES = [
   { key: "duplicate-logs", label: "Duplicate Enquiry Logs", group: "Main", href: "/duplicate-logs" },
   { key: "report", label: "Report", group: "Main", href: "/report" },
   { key: "master:client", label: "Client Master", group: "Master Data", href: "/master/client" },
-  { key: "master:sc-distribution", label: "SC Distribution", group: "Master Data", href: "/master/sc-distribution" },
-  { key: "master:crm-distribution", label: "CRM Distribution", group: "Master Data", href: "/master/crm-distribution" },
+  { key: "master:items", label: "Item-Master", group: "Master Data", href: "/master/items" },
+  { key: "master:sc-crm-distribution", label: "SC-CRM Distribution", group: "Master Data", href: "/master/sc-crm-distribution" },
   { key: "master:dropdowns", label: "Dropdowns", group: "Master Data", href: "/master/dropdowns" },
   { key: "master:consignors", label: "Consignor Details", group: "Master Data", href: "/master/consignors" },
-  { key: "master:items", label: "Items", group: "Master Data", href: "/master/items" },
   { key: "master:tat-config", label: "TAT Configuration", group: "Master Data", href: "/master/tat-config" },
   { key: "master:report-persons", label: "Report Persons", group: "Master Data", href: "/master/report-persons" },
 ];
@@ -38,7 +37,11 @@ export const NEW_USER_PAGES = ["dashboard"];
 // Whether `access` (a user's page list; null = legacy default) allows the page. "master" = any Master Data page.
 export function allows(access, key) {
   const list = Array.isArray(access) ? access : DEFAULT_USER_PAGES;
-  if (key === "master") return list.some((k) => k.startsWith("master:"));
+  // SC / CRM Distribution were merged into one page: a user granted either old key keeps access.
+  if (key === "master:sc-crm-distribution") {
+    return list.some((k) => k === key || k === "master:sc-distribution" || k === "master:crm-distribution");
+  }
+  if (key === "master")return list.some((k) => k.startsWith("master:"));
   return list.includes(key);
 }
 

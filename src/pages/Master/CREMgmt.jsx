@@ -1,11 +1,10 @@
 import React, { useState, useEffect, useContext } from "react";
 import { AuthContext } from "../../App";
 import useConfirmDialog from "../../components/useConfirmDialog";
-import { Plus, Pencil, Trash2, RefreshCw, UserCheck, ShieldCheck, Layers, MapPin, CheckSquare, Square, Users, Repeat } from "lucide-react";
+import { Plus, Pencil, Trash2, RefreshCw, ShieldCheck, Layers, MapPin, CheckSquare, Square, Users, Repeat } from "lucide-react";
 import supabase from "../../utils/supabase";
 import PaginationBar from "../../components/PaginationBar";
 import MasterDialog from "../../components/MasterDialog";
-import StatusTabs from "../../components/StatusTabs";
 import { FilterSearch } from "../../components/FilterBar";
 
 export default function CREMgmt() {
@@ -14,7 +13,6 @@ export default function CREMgmt() {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [activeFilter, setActiveFilter] = useState("ALL"); // 'ALL' | 'Group' | 'StateNOB'
 
   // Dropdown option sources from database
   const [groupOptions, setGroupOptions] = useState([]);
@@ -37,30 +35,12 @@ export default function CREMgmt() {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(20);
   const [totalResults, setTotalResults] = useState(0);
-  const [tabCounts, setTabCounts] = useState({ ALL: 0, Group: 0, StateNOB: 0 });
 
   useEffect(() => {
     fetchData();
     fetchOptions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentPage, itemsPerPage, activeFilter]);
-
-  const fetchTabCounts = async () => {
-    try {
-      const [allRes, groupRes, stateNobRes] = await Promise.all([
-        supabase.from("lto_crm_distribution").select("uuid", { count: "exact", head: true }),
-        supabase.from("lto_crm_distribution").select("uuid", { count: "exact", head: true }).ilike("tier", "Group"),
-        supabase.from("lto_crm_distribution").select("uuid", { count: "exact", head: true }).not("tier", "ilike", "Group"),
-      ]);
-      setTabCounts({ ALL: allRes.count || 0, Group: groupRes.count || 0, StateNOB: stateNobRes.count || 0 });
-    } catch (err) {
-      console.error("Error fetching CRM tab counts:", err);
-    }
-  };
-
-  useEffect(() => {
-    fetchTabCounts();
-  }, [data]);
+  }, [currentPage, itemsPerPage]);
 
   const fetchData = async () => {
     setLoading(true);
@@ -69,11 +49,6 @@ export default function CREMgmt() {
       const to = from + itemsPerPage - 1;
 
       let query = supabase.from("lto_crm_distribution").select("*", { count: "exact" });
-      if (activeFilter === "Group") {
-        query = query.ilike("tier", "Group");
-      } else if (activeFilter === "StateNOB") {
-        query = query.not("tier", "ilike", "Group");
-      }
       query = query
         .order("tier", { ascending: true })
         .order("created_at", { ascending: true })
@@ -413,18 +388,16 @@ export default function CREMgmt() {
   return (
     <div className="flex flex-col gap-3 h-full min-h-0">
       <div className="flex flex-col gap-3 flex-1 min-h-0">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
-              <UserCheck aria-hidden="true" className="h-4 w-4 text-primary" />
-              CRM Distribution Master
-            </h2>
-            <p className="mt-0.5 text-sm text-muted-foreground">
-              Configure automatic CRM/CRE assignment rules with round-robin rotation upon order conversion.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
+        {/* Toolbar: search + refresh + add (single row), hierarchy note */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-1 items-center gap-2 min-w-0">
+            <FilterSearch
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Search rules, states, NOB, or CRM names..."
+              className="max-w-md flex-1"
+            />
+          <div className="flex items-center gap-2 ml-auto">
             <button
               type="button"
               onClick={() => {
@@ -446,29 +419,7 @@ export default function CREMgmt() {
               Add CRM Rule
             </button>
           </div>
-        </div>
-
-        {/* Tab Filter Navigation */}
-        <StatusTabs
-          variant="underline"
-          label="Rule tiers"
-          activeTab={activeFilter}
-          onChange={(id) => { setActiveFilter(id); setCurrentPage(1); }}
-          tabs={[
-            { id: "ALL", label: "All Rules", count: tabCounts.ALL || 0 },
-            { id: "Group", label: "Group Tier (Priority 1)", count: tabCounts.Group || 0 },
-            { id: "StateNOB", label: "State-NOB Tier (Priority 2)", count: tabCounts.StateNOB || 0 },
-          ]}
-        />
-
-        {/* Search Bar & Instructions */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <FilterSearch
-            value={searchQuery}
-            onChange={setSearchQuery}
-            placeholder="Search rules, states, NOB, or CRM names..."
-            className="max-w-md"
-          />
+          </div>
           <p className="flex max-w-lg items-start gap-1.5 rounded-md border border-primary/20 bg-accent px-3 py-2 text-xs font-medium text-brand-800">
             <ShieldCheck aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
             <span>Hierarchy Priority: Group Tier (Priority 1) &rarr; State-NOB Tier (Priority 2)</span>

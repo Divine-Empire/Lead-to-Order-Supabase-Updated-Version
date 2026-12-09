@@ -60,6 +60,24 @@ function MainNav({ setMobileMenuOpen }) {
       title: "Reports",
       description: "View sales performance reports and charts"
     }
+    if (path.startsWith("/master")) {
+      const subStages = {
+        "/master/client": "Client Master",
+        "/master/sc-crm-distribution": "SC-CRM Distribution",
+        "/master/sc-distribution": "SC-CRM Distribution",
+        "/master/crm-distribution": "SC-CRM Distribution",
+        "/master/dropdowns": "Dropdowns",
+        "/master/consignors": "Consignor Details",
+        "/master/items": "Item-Master",
+        "/master/tat-config": "TAT Configuration",
+        "/master/report-persons": "Report Persons",
+      }
+      const sub = Object.keys(subStages).find((p) => path === p || path.startsWith(p + "/"))
+      if (sub) return {
+        title: `Master Data - ${subStages[sub]}`,
+        description: "Centralized master records, distribution rules, and catalog management"
+      }
+    }
     if (path.startsWith("/master")) return {
       title: "Master Data",
       description: "Centralized master records, distribution rules, and catalog management"

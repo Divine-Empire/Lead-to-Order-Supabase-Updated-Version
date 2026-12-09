@@ -1,7 +1,7 @@
 ﻿import React, { useState, useEffect, useContext } from "react";
 import { AuthContext } from "../../App";
 import useConfirmDialog from "../../components/useConfirmDialog";
-import { Plus, Pencil, Trash2, RefreshCw, Users, ShieldCheck, ArrowRight, CheckSquare, Square } from "lucide-react";
+import { Plus, Pencil, Trash2, RefreshCw, ShieldCheck, ArrowRight, CheckSquare, Square } from "lucide-react";
 import supabase from "../../utils/supabase";
 import PaginationBar from "../../components/PaginationBar";
 import MasterDialog from "../../components/MasterDialog";
@@ -320,18 +320,16 @@ export default function ScDistributionMaster() {
   return (
     <div className="flex flex-col gap-3 h-full min-h-0">
       <div className="flex flex-col gap-3 flex-1 min-h-0">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
-              <Users className="h-4 w-4 text-primary" aria-hidden="true" />
-              SC Distribution Master
-            </h2>
-            <p className="mt-0.5 text-sm text-muted-foreground">
-              Configure dynamic SC assignments based on multi-select checkboxes for Sales Type, Lead Source, and NOB.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
+        {/* Toolbar: search + refresh + add (single row), rules note */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-1 items-center gap-2 min-w-0">
+            <FilterSearch
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Search by SC name..."
+              className="max-w-md flex-1"
+            />
+          <div className="flex items-center gap-2 ml-auto">
             <button
               type="button"
               onClick={() => {
@@ -353,16 +351,7 @@ export default function ScDistributionMaster() {
               Add SC Rule
             </button>
           </div>
-        </div>
-
-        {/* Search & Instructions */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <FilterSearch
-            value={searchQuery}
-            onChange={setSearchQuery}
-            placeholder="Search by SC name..."
-            className="max-w-md"
-          />
+          </div>
           <p className="flex max-w-xl items-start gap-1.5 rounded-md border border-primary/20 bg-accent px-3 py-2 text-xs font-medium text-brand-800">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
             <span>Rules are evaluated dynamically. Upon Order conversion (NBD &rarr; NBD_CRR), the system matches candidates with NBD_CRR and the company's NOB without hardcoded restrictions.</span>

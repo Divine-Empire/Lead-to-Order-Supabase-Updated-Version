@@ -193,11 +193,10 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
 
     const MASTER_SUB_STAGES = [
         { href: "/master/client", label: "Client Master", id: "client" },
-        { href: "/master/sc-distribution", label: "SC Distribution", id: "sc-distribution", adminOnly: true },
-        { href: "/master/crm-distribution", label: "CRM Distribution", id: "crm-distribution", adminOnly: true },
+        { href: "/master/items", label: "Item-Master", id: "items", adminOnly: true },
+        { href: "/master/sc-crm-distribution", label: "SC-CRM Distribution", id: "sc-crm-distribution", adminOnly: true },
         { href: "/master/dropdowns", label: "Dropdowns", id: "dropdowns", adminOnly: true },
         { href: "/master/consignors", label: "Consignor Details", id: "consignors", adminOnly: true },
-        { href: "/master/items", label: "Items", id: "items", adminOnly: true },
         { href: "/master/tat-config", label: "TAT Configuration", id: "tat-config", adminOnly: true },
         { href: "/master/report-persons", label: "Report Persons", id: "report-persons", adminOnly: true },
     ];

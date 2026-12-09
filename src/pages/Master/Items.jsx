@@ -7,11 +7,32 @@ import ModalForm from "../../components/ModalForm";
 import supabase from "../../utils/supabase";
 import { AuthContext } from "../../App";
 import useConfirmDialog from "../../components/useConfirmDialog";
-import { ITEM_UNITS, ITEM_TYPE_LABEL, addItem, itemErrorMessage } from "../../utils/itemCatalog";
+import { ITEM_UNITS, ITEM_TYPE_LABEL, addItem, bulkUpdateItemRates, itemErrorMessage } from "../../utils/itemCatalog";
 import { buildTemplateCsv, downloadCsvText, analyzeImport, applyImport } from "../../utils/itemSpecsCsv";
 
 const EMPTY_FORM = { item_name: "", unit: "Nos" };
-const HEADERS = ["Item Code", { label: "Item Name", className: "!text-left" }, "Type", "Rate", "Category", "GST %", "Actions"];
+const EMPTY_BULK = { rate: { mode: "set", value: "" }, reseller: { mode: "set", value: "" } };
+const BULK_MODES = [
+  { value: "set", label: "Set to exact value" },
+  { value: "pct", label: "Increase / decrease by %" },
+  { value: "amt", label: "Add / subtract amount" },
+];
+
+// New value for one rate from its bulk-edit setting. Blank value = leave unchanged.
+// Returns { value, error } -- value is null when unchanged / not computable.
+function computeRate(oldVal, { mode, value }) {
+  if (value === "" || value === null || value === undefined) return { value: null, error: null };
+  const v = Number(value);
+  if (!Number.isFinite(v)) return { value: null, error: "Invalid number" };
+  let next;
+  if (mode === "set") next = v;
+  else if (oldVal === null || oldVal === undefined || oldVal === "") return { value: null, error: "No current rate" };
+  else if (mode === "pct") next = Number(oldVal) * (1 + v / 100);
+  else next = Number(oldVal) + v;
+  next = Math.round(next * 100) / 100;
+  if (next < 0) return { value: null, error: "Below 0" };
+  return { value: next, error: null };
+}
 
 // The list is fetched 5 pages at a time (5 x page size, e.g. 100 rows) and
 // each block is cached for a short while, so moving between nearby pages or
@@ -43,6 +64,15 @@ function Items() {
   const [totalResults, setTotalResults] = useState(0);
 
   const fetchIdRef = useRef(0);
+
+  // Bulk rate update: selected item uuids (current page via Select all), then edit -> preview -> apply.
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkStep, setBulkStep] = useState("edit"); // 'edit' | 'preview'
+  const [bulkForm, setBulkForm] = useState(EMPTY_BULK);
+  const [bulkRows, setBulkRows] = useState([]); // fresh { uuid, item_code, item_name, rate, reseller_rate } of the selection
+  const [bulkLoading, setBulkLoading] = useState(false);
+  const [bulkSaving, setBulkSaving] = useState(false);
 
   // Template export / CSV import (Lite Plus + Ultra Tough details)
   const fileInputRef = useRef(null);
@@ -80,9 +110,9 @@ function Items() {
     try {
       const from = block * blockSize;
       let query = supabase
-        .from("lto_items")
-        .select("uuid, item_name, item_code, type, rate, lto_item_commons(item_category, gst_percent)", { count: "exact" });
-      if (debouncedSearch) query = query.ilike("search_text", `%${debouncedSearch.toUpperCase()}%`);
+        .from("lto_items_list") // Database/61: item + its common's category, searchable by name, code or category
+        .select("uuid, item_name, item_code, type, rate, reseller_rate, item_category, gst_percent", { count: "exact" });
+      if (debouncedSearch) query = query.ilike("list_search_text", `%${debouncedSearch.toUpperCase()}%`);
       query = query.order("item_name", { ascending: true }).range(from, from + blockSize - 1);
 
       const { data, error, count } = await query;
@@ -110,7 +140,99 @@ function Items() {
 
   useEffect(() => {
     setCurrentPage(1);
+    setSelectedIds(new Set()); // a new filter starts a new selection
   }, [debouncedSearch]);
+
+  // ---- Bulk rate update ----
+  const pageIds = itemsData.map((r) => r.uuid);
+  const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
+  const somePageSelected = pageIds.some((id) => selectedIds.has(id));
+
+  const toggleSelectAll = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allPageSelected) pageIds.forEach((id) => next.delete(id));
+      else pageIds.forEach((id) => next.add(id));
+      return next;
+    });
+  };
+  const toggleSelectOne = (id) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const openBulk = async () => {
+    if (selectedIds.size === 0) return;
+    setBulkLoading(true);
+    try {
+      // Read the selection fresh so the preview uses current rates, not a cached list.
+      const { data, error } = await supabase
+        .from("lto_items")
+        .select("uuid, item_name, item_code, rate, reseller_rate")
+        .in("uuid", [...selectedIds])
+        .order("item_name", { ascending: true });
+      if (error) throw error;
+      setBulkRows(data || []);
+      setBulkForm(EMPTY_BULK);
+      setBulkStep("edit");
+      setBulkOpen(true);
+    } catch (err) {
+      console.error("Bulk edit load failed:", err);
+      showNotification?.("Could not load the selected items: " + (err.message || err), "error");
+    } finally {
+      setBulkLoading(false);
+    }
+  };
+
+  const closeBulk = () => {
+    if (bulkSaving) return;
+    if (bulkOpen && bulkStep === "preview") { setBulkStep("edit"); return; }
+    setBulkOpen(false);
+  };
+
+  const bulkPreview = bulkRows.map((r) => {
+    const nr = computeRate(r.rate, bulkForm.rate);
+    const ns = computeRate(r.reseller_rate, bulkForm.reseller);
+    const rateChanged = nr.value !== null && nr.value !== (r.rate === null ? null : Number(r.rate));
+    const resChanged = ns.value !== null && ns.value !== (r.reseller_rate === null ? null : Number(r.reseller_rate));
+    return { ...r, nr, ns, rateChanged, resChanged, changed: rateChanged || resChanged };
+  });
+  const bulkChangedRows = bulkPreview.filter((r) => r.changed);
+  const bulkErrorRows = bulkPreview.filter((r) => r.nr.error || r.ns.error);
+  const bulkHasInput = bulkForm.rate.value !== "" || bulkForm.reseller.value !== "";
+
+  const handleBulkSubmit = async (e) => {
+    e.preventDefault();
+    if (bulkStep === "edit") {
+      if (!bulkHasInput) { showNotification?.("Enter a Rate or Reseller Rate change first", "error"); return; }
+      setBulkStep("preview");
+      return;
+    }
+    if (bulkChangedRows.length === 0 || bulkErrorRows.length > 0) return;
+    setBulkSaving(true);
+    try {
+      const changes = bulkChangedRows.map((r) => {
+        const c = { uuid: r.uuid };
+        if (r.rateChanged) c.rate = r.nr.value;
+        if (r.resChanged) c.reseller_rate = r.ns.value;
+        return c;
+      });
+      const n = await bulkUpdateItemRates(changes, currentUser?.fullName || currentUser?.username);
+      showNotification?.(`Rates updated for ${n} item${n === 1 ? "" : "s"}`, "success");
+      setBulkOpen(false);
+      setSelectedIds(new Set());
+      await refreshItems();
+    } catch (err) {
+      console.error("Bulk rate update failed:", err);
+      showNotification?.("Bulk update failed, no item was changed: " + itemErrorMessage(err), "error");
+    } finally {
+      setBulkSaving(false);
+    }
+  };
 
   const handleCloseModal = useCallback(() => {
     setIsModalOpen(false);
@@ -262,14 +384,47 @@ function Items() {
     </div>
   );
 
+  const checkboxClass = "h-4 w-4 cursor-pointer rounded border-input accent-primary";
+  // Checkboxes exist only while a search filter is active.
+  const selectMode = Boolean(debouncedSearch);
+  const headers = [
+    ...(selectMode ? [{
+      label: (
+        <input
+          type="checkbox"
+          className={checkboxClass}
+          checked={allPageSelected}
+          ref={(el) => { if (el) el.indeterminate = somePageSelected && !allPageSelected; }}
+          onChange={toggleSelectAll}
+          disabled={pageIds.length === 0}
+          aria-label="Select all items on this page"
+        />
+      ),
+      className: "w-10",
+    }] : []),
+    "Item Code", { label: "Item Name", className: "!text-left" }, "Type", "Rate", "Reseller Rate", "Category", "GST %", "Actions",
+  ];
+
+  const rowCheckbox = (row) => (
+    <input
+      type="checkbox"
+      className={checkboxClass}
+      checked={selectedIds.has(row.uuid)}
+      onChange={() => toggleSelectOne(row.uuid)}
+      aria-label={`Select ${row.item_name}`}
+    />
+  );
+
   const renderRow = (row, index) => (
-    <tr key={row.uuid || index}>
+    <tr key={row.uuid || index} className={selectedIds.has(row.uuid) ? "bg-primary/5" : undefined}>
+      {selectMode && <td className="px-4 py-3 text-sm text-center w-10">{rowCheckbox(row)}</td>}
       <td className="px-4 py-3 whitespace-nowrap text-sm text-center w-40">{codeBadge(row.item_code)}</td>
       <td className="px-4 py-3 text-sm font-semibold text-gray-900 text-left whitespace-normal break-words">{row.item_name}</td>
       <td className="px-4 py-3 whitespace-nowrap text-sm text-center">{typeBadge(row.type)}</td>
       <td className="px-4 py-3 whitespace-nowrap text-sm text-center tabular-nums">{money(row.rate) || <span className="text-gray-400">-</span>}</td>
-      <td className="px-4 py-3 text-sm text-center">{row.lto_item_commons?.item_category || <span className="text-gray-400">-</span>}</td>
-      <td className="px-4 py-3 whitespace-nowrap text-sm text-center tabular-nums">{row.lto_item_commons?.gst_percent ?? 18}%</td>
+      <td className="px-4 py-3 whitespace-nowrap text-sm text-center tabular-nums">{money(row.reseller_rate) || <span className="text-gray-400">-</span>}</td>
+      <td className="px-4 py-3 text-sm text-center">{row.item_category || <span className="text-gray-400">-</span>}</td>
+      <td className="px-4 py-3 whitespace-nowrap text-sm text-center tabular-nums">{row.gst_percent ?? 18}%</td>
       <td className="px-4 py-3 whitespace-nowrap text-sm text-center w-32">{actionButtons(row)}</td>
     </tr>
   );
@@ -277,13 +432,14 @@ function Items() {
   const renderCard = (item, index) => (
     <div key={item.uuid || index} className="bg-card p-4 rounded-lg border">
       <div className="flex flex-col gap-1">
-        <span className="font-semibold text-gray-800 break-words">{item.item_name}</span>
+        <span className="flex items-start gap-2 font-semibold text-gray-800 break-words">{selectMode && rowCheckbox(item)}{item.item_name}</span>
         <span>{codeBadge(item.item_code)}</span>
         <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {typeBadge(item.type)}
           <span>Rate: {money(item.rate) || "-"}</span>
-          <span>GST: {item.lto_item_commons?.gst_percent ?? 18}%</span>
-          {item.lto_item_commons?.item_category && <span>{item.lto_item_commons.item_category}</span>}
+          <span>Reseller: {money(item.reseller_rate) || "-"}</span>
+          <span>GST: {item.gst_percent ?? 18}%</span>
+          {item.item_category && <span>{item.item_category}</span>}
         </span>
       </div>
       <div className="flex justify-end gap-2 mt-2 pt-2 border-t">{actionButtons(item)}</div>
@@ -359,16 +515,38 @@ function Items() {
         </div>
       </div>
 
+      {selectMode && selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center gap-3 shrink-0 rounded-md border border-primary/20 bg-accent px-3 py-2 text-sm" role="status">
+          <span className="font-medium text-brand-800">{selectedIds.size} item{selectedIds.size === 1 ? "" : "s"} selected</span>
+          <button
+            type="button"
+            onClick={openBulk}
+            disabled={bulkLoading}
+            className="inline-flex h-8 items-center gap-2 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-60"
+          >
+            {bulkLoading && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
+            Update Rates
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedIds(new Set())}
+            className="h-8 rounded-md px-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-card hover:text-foreground"
+          >
+            Clear selection
+          </button>
+        </div>
+      )}
+
       <div className="flex-1 min-h-0 overflow-hidden relative">
         <DataTable
           ariaLabel="Items"
           emptyTitle="No items found"
           emptyDescription="Add an item or adjust your search."
-          headers={HEADERS}
+          headers={headers}
           data={itemsData}
           renderRow={renderRow}
           renderCard={renderCard}
-          minWidth="min-w-[760px]"
+          minWidth="min-w-[900px]"
           currentPage={currentPage}
           totalPages={Math.ceil(totalResults / itemsPerPage) || 1}
           itemsPerPage={itemsPerPage}
@@ -414,6 +592,95 @@ function Items() {
             </select>
           </div>
         </div>
+      </ModalForm>
+      <ModalForm
+        isOpen={bulkOpen}
+        onClose={closeBulk}
+        title={bulkStep === "edit" ? `Update rates (${bulkRows.length} items)` : "Preview changes"}
+        onSubmit={handleBulkSubmit}
+        submitText={
+          bulkStep === "edit"
+            ? "Preview"
+            : bulkSaving
+              ? "Updating..."
+              : `Update ${bulkChangedRows.length} item${bulkChangedRows.length === 1 ? "" : "s"}`
+        }
+        cancelText={bulkStep === "preview" ? "Back" : "Cancel"}
+        submitDisabled={bulkSaving || (bulkStep === "preview" && (bulkChangedRows.length === 0 || bulkErrorRows.length > 0))}
+        maxWidth="max-w-3xl"
+        maxHeight="70vh"
+      >
+        {bulkStep === "edit" ? (
+          <div className="space-y-4 text-sm">
+            <p className="text-muted-foreground">Leave a field blank to keep that rate as it is.</p>
+            {[
+              { key: "rate", label: "Rate" },
+              { key: "reseller", label: "Reseller Rate" },
+            ].map(({ key, label }) => (
+              <div key={key} className="grid grid-cols-1 gap-2 sm:grid-cols-[9rem_1fr_10rem] sm:items-center">
+                <span className="font-medium text-foreground">{label}</span>
+                <select
+                  aria-label={`${label} change type`}
+                  value={bulkForm[key].mode}
+                  onChange={(e) => setBulkForm({ ...bulkForm, [key]: { ...bulkForm[key], mode: e.target.value } })}
+                  className={inputClass}
+                >
+                  {BULK_MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+                </select>
+                <input
+                  aria-label={`${label} value`}
+                  type="number"
+                  step="0.01"
+                  min={bulkForm[key].mode === "set" ? "0" : undefined}
+                  placeholder={bulkForm[key].mode === "pct" ? "e.g. 5 or -5" : bulkForm[key].mode === "amt" ? "e.g. 10 or -10" : "New rate"}
+                  value={bulkForm[key].value}
+                  onChange={(e) => setBulkForm({ ...bulkForm, [key]: { ...bulkForm[key], value: e.target.value } })}
+                  className={inputClass}
+                />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="space-y-3 text-sm">
+            <ul className="grid grid-cols-3 gap-2">
+              <li className="rounded-md border bg-card px-3 py-2"><span className="block text-lg font-semibold">{bulkRows.length}</span>selected</li>
+              <li className="rounded-md border bg-card px-3 py-2"><span className="block text-lg font-semibold">{bulkChangedRows.length}</span>will change</li>
+              <li className={`rounded-md border px-3 py-2 ${bulkErrorRows.length ? "border-destructive/40 bg-destructive/5 text-destructive" : "bg-card"}`}><span className="block text-lg font-semibold">{bulkErrorRows.length}</span>with problems</li>
+            </ul>
+            {bulkErrorRows.length > 0 && (
+              <p className="text-destructive">Fix the highlighted rows (go Back and change the values, or deselect those items) before updating.</p>
+            )}
+            <div className="overflow-x-auto rounded-md border">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-secondary text-brand-800">
+                  <tr>
+                    <th className="px-3 py-2">Item</th>
+                    <th className="px-3 py-2 text-right">Rate</th>
+                    <th className="px-3 py-2 text-right">Reseller Rate</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {bulkPreview.map((r) => {
+                    const cell = (oldV, n, changed) =>
+                      n.error ? <span className="text-destructive">{n.error}</span>
+                      : changed ? <><span className="text-muted-foreground">{money(oldV) || "-"}</span> &rarr; <strong>{money(n.value)}</strong></>
+                      : <span className="text-muted-foreground">{money(oldV) || "-"} (no change)</span>;
+                    return (
+                      <tr key={r.uuid} className={r.nr.error || r.ns.error ? "bg-destructive/5" : undefined}>
+                        <td className="px-3 py-2"><span className="font-medium">{r.item_name}</span> {r.item_code && <span className="font-mono text-muted-foreground">{r.item_code}</span>}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{cell(r.rate, r.nr, r.rateChanged)}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{cell(r.reseller_rate, r.ns, r.resChanged)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="text-muted-foreground">
+              All changes are saved together; if anything fails, no item is changed. Your name and the time (IST) are recorded.
+            </p>
+          </div>
+        )}
       </ModalForm>
       <ModalForm
         isOpen={Boolean(importPlan)}
