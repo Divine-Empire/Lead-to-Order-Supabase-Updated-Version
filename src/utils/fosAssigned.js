@@ -6,8 +6,6 @@ const TABLE = "lto_assigned_to_field_person";
 
 export const CLIENT_TYPES = ["NBD", "Existing"];
 
-// "YYYY-MM-DDTHH:mm" (datetime-local) <-> the timestamp the table keeps (no timezone shift).
-export const toInputDateTime = (v) => (v ? String(v).replace(" ", "T").slice(0, 16) : "");
 // "YYYY-MM-DD" part of a date / timestamp value (for <input type="date">).
 export const toInputDate = (v) => (v ? String(v).slice(0, 10) : "");
 // "26/11/2026" or, for a multi-day visit, "26/11/2026 to 28/11/2026". `to` empty = single day.
@@ -63,29 +61,6 @@ export async function saveAssignment(payload) {
     .single();
   if (error) throw error;
   return data;
-}
-
-// Close the assignment for a person+company (called from Field Sales Form on submit).
-export async function closeAssignmentByPersonAndCompany(personName, companyName) {
-  const { error } = await supabase
-    .from(TABLE)
-    .update({ status: "Closed", updated_at: new Date().toISOString() })
-    .eq("status", "Open")
-    .eq("company_name", companyName)
-    .contains("assigned_to", [personName]);
-  if (error) throw error;
-}
-
-// Open assignments for a given person (used by Field Sales Form company dropdown).
-export async function fetchOpenAssignmentsForPerson(personName) {
-  if (!personName) return [];
-  const { data, error } = await supabase
-    .from(TABLE)
-    .select("id, company_name")
-    .eq("status", "Open")
-    .contains("assigned_to", [personName]);
-  if (error) throw error;
-  return [...new Set((data || []).map((r) => r.company_name).filter(Boolean))];
 }
 
 export async function deleteAssignment(id) {

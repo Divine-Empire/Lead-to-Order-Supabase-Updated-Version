@@ -537,6 +537,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
               crm_name: assignedCrmName || null,
               sales_type: enquiryFormData.salesType || null,
               isRelevant: true,
+              category: "sales",
               already_in_tracker: `Enquiry Tracker (${assignedEnquiryNo || 'New'})`
             }]).select("uuid").single();
             await syncClientContact(newClientRow?.uuid, personForContact);

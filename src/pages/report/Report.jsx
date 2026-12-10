@@ -1,5 +1,4 @@
 import { useState, useEffect, useContext, useCallback, useRef, useId, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
 import StatusTabs from "../../components/StatusTabs";
 import { AuthContext } from "../../App";
 import supabase from "../../utils/supabase";
@@ -802,7 +801,6 @@ function LostDetailsAllInOne({
 
 function Report() {
     const { isAdmin, getUsernamesToFilter } = useContext(AuthContext);
-    const navigate = useNavigate();
     const [activeTab, setActiveTab] = useState("calling"); // "calling" or "fos"
 
     // Non-admins (USER role) are always scoped to their own SC name (plus any

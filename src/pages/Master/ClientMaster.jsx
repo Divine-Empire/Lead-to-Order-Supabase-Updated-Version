@@ -15,13 +15,13 @@ import { AuthContext } from "../../App";
 import useConfirmDialog from "../../components/useConfirmDialog";
 import { getStateCodeFromName } from "../../utils/gstStateCodes";
 import { isOtherClientsGroup } from "../../utils/scAssignment";
-import { fetchAllRows } from "../../utils/fetchAllRows";
 
-// Read-only view (Database/04_client_master_open_work_view.sql) adding
-// has_open_work on top of every lto_client_master column -- used for every
-// SELECT below. Every write still targets TABLES.CLIENT_MASTER (the real
-// table) directly; views aren't writable here.
-const CLIENT_MASTER_READ_VIEW = "lto_client_master_with_status";
+// Read-only list view (Database/65_*.sql): every lto_client_master column the page
+// shows plus the primary contact, WITHOUT the expensive has_open_work / has_any_work
+// of lto_client_master_with_status (never read here). Tab counts query the real
+// table directly (all their filters are table columns). Every write targets
+// TABLES.CLIENT_MASTER; views aren't writable here.
+const CLIENT_MASTER_READ_VIEW = "lto_client_master_list";
 
 function ClientMaster() {
   const authContext = useContext(AuthContext) || {};
@@ -96,11 +96,13 @@ function ClientMaster() {
   const [trackerStatusFilter, setTrackerStatusFilter] = useState("all");
   // "all" | "new" (Existing client with exactly 1 order) | "repeat" (2+ orders)
   const [newStatusFilter, setNewStatusFilter] = useState("all");
-  const moreFiltersActiveCount = [trackerStatusFilter, newStatusFilter].filter((v) => v !== "all").length;
+  // "all" | "sales" | "service" -- lto_client_master.category
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const moreFiltersActiveCount = [trackerStatusFilter, newStatusFilter, categoryFilter].filter((v) => v !== "all").length;
 
   // Pagination State
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(20);
+  const [itemsPerPage, setItemsPerPage] = useState(50); // 50 rows x PAGES_PER_FETCH (5) pages = 250 rows per DB call
   const [totalResults, setTotalResults] = useState(0);
   const [existingCount, setExistingCount] = useState(0);
   const [newCount, setNewCount] = useState(0);
@@ -166,19 +168,33 @@ function ClientMaster() {
         setScOptions(byCat("sc_name"));
         setCrmOptions(byCat("crm_name"));
         setServiceCrmOptions(byCat("service_crm_name"));
-        const { data: rows } = await fetchAllRows(() => supabase.from(TABLES.CLIENT_MASTER).select("company_group_name").not("company_group_name", "is", null));
-        const seen = new Map();
-        (rows || []).forEach((r) => {
-          const g = (r.company_group_name || "").trim();
-          if (g && !seen.has(g.toLowerCase())) seen.set(g.toLowerCase(), g);
-        });
-        setGroupOptions([...seen.values()].sort((a, b) => a.localeCompare(b)));
       } catch (err) {
-        console.error("Error loading State/Group options:", err);
+        console.error("Error loading State/SC/CRM options:", err);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Company Group dropdown options: loaded the first time the Add/Edit modal opens
+  // (not on every page load), from the distinct-groups view -- one small request.
+  const groupOptionsLoadedRef = useRef(false);
+  const loadGroupOptions = async () => {
+    if (groupOptionsLoadedRef.current) return;
+    groupOptionsLoadedRef.current = true;
+    try {
+      const { data: rows, error } = await supabase.from("lto_client_group_names").select("company_group_name").limit(5000);
+      if (error) throw error;
+      const seen = new Map();
+      (rows || []).forEach((r) => {
+        const g = (r.company_group_name || "").trim();
+        if (g && !seen.has(g.toLowerCase())) seen.set(g.toLowerCase(), g);
+      });
+      setGroupOptions([...seen.values()].sort((a, b) => a.localeCompare(b)));
+    } catch (err) {
+      groupOptionsLoadedRef.current = false; // retry on the next open
+      console.error("Error loading Company Group options:", err);
+    }
+  };
   // Add mode + a real group: SC/CRM are pre-selected from the group and
   // locked. OTHER CLIENTS (or no group): admin picks from the rules' lists.
   // A group created in this modal has no SC/CRM to copy yet, so it stays unlocked.
@@ -242,6 +258,7 @@ function ClientMaster() {
         .not("already_in_tracker", "ilike", "Order Received%")
         .not("already_in_tracker", "ilike", "Order Lost%");
     }
+    if (categoryFilter !== "all") q = q.eq("category", categoryFilter);
     if (newStatusFilter === "new") q = q.eq("total_orders", 1);
     if (newStatusFilter === "repeat") q = q.gte("total_orders", 2);
     // Role-based access: non-admin (USER) accounts only ever see clients
@@ -265,7 +282,7 @@ function ClientMaster() {
     const blockSize = itemsPerPage * PAGES_PER_FETCH;
     const blockIndex = Math.floor((currentPage - 1) / PAGES_PER_FETCH);
     const pageOffset = ((currentPage - 1) % PAGES_PER_FETCH) * itemsPerPage;
-    const cacheKey = JSON.stringify([activeTab, debouncedSearch, contactMatchIds, trackerStatusFilter, newStatusFilter, itemsPerPage]);
+    const cacheKey = JSON.stringify([activeTab, debouncedSearch, contactMatchIds, trackerStatusFilter, newStatusFilter, categoryFilter, itemsPerPage]);
     const cache = blockCacheRef.current;
     if (force !== true && cache.key === cacheKey && cache.blockIndex === blockIndex) {
       fetchIdRef.current += 1; // supersede any in-flight fetch
@@ -314,7 +331,8 @@ function ClientMaster() {
           salesType: c.sales_type || "",
           trackerStatus,
           totalOrders: c.total_orders ?? 0,
-          clientType: c.client_type || ""
+          clientType: c.client_type || "",
+          category: c.category || "sales"
         };
       });
 
@@ -332,7 +350,7 @@ function ClientMaster() {
 
   const fetchTabCounts = async () => {
     try {
-      const baseQuery = () => applyCommonFilters(supabase.from(CLIENT_MASTER_READ_VIEW).select("uuid", { count: "exact", head: true }));
+      const baseQuery = () => applyCommonFilters(supabase.from(TABLES.CLIENT_MASTER).select("uuid", { count: "exact", head: true }));
       const [existingRes, newRes, lostRes] = await Promise.all([
         applyTabFilter(baseQuery(), "existing"),
         applyTabFilter(baseQuery(), "new"),
@@ -349,15 +367,16 @@ function ClientMaster() {
   useEffect(() => {
     fetchClients();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentPage, itemsPerPage, activeTab, debouncedSearch, contactMatchIds, trackerStatusFilter, newStatusFilter]);
+  }, [currentPage, itemsPerPage, activeTab, debouncedSearch, contactMatchIds, trackerStatusFilter, newStatusFilter, categoryFilter]);
 
   useEffect(() => {
     fetchTabCounts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debouncedSearch, contactMatchIds, trackerStatusFilter, newStatusFilter]);
+  }, [debouncedSearch, contactMatchIds, trackerStatusFilter, newStatusFilter, categoryFilter]);
 
   const handleOpenModal = (mode, client = null) => {
     if (!isAdmin()) return; // USER role cannot add/edit clients
+    loadGroupOptions();
     setModalMode(mode);
     setCurrentClient(client);
     if (client && mode === "edit") {
@@ -600,6 +619,8 @@ function ClientMaster() {
       sales_type: formData.salesType || null,
       updated_at: new Date().toISOString()
     };
+    // Not a form field: a client added from Master is a 'sales' client (DB default 'sales').
+    if (modalMode === "add") supabaseData.category = "sales";
 
     try {
       if (modalMode === "add") {
@@ -679,6 +700,7 @@ function ClientMaster() {
     { key: "salesType", label: "Sales Type" },
     { key: "trackerStatus", label: "Already In Tracker" },
     { key: "newStatus", label: "Status" },
+    { key: "category", label: "Category" },
     { key: "clientName", label: "Client Name" },
     { key: "clientMobileNumber", label: "Mobile Number" },
     { key: "companyGroupName", label: "Company Group" },
@@ -797,6 +819,13 @@ function ClientMaster() {
           ) : (
             <span className="text-gray-400">-</span>
           )}
+        </td>
+      ),
+      category: (
+        <td key="category" className="px-4 py-3 whitespace-nowrap text-sm text-center">
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-gray-200 bg-gray-50 text-gray-700 text-xs font-medium capitalize">
+            {row.category || "sales"}
+          </span>
         </td>
       ),
       clientName: (
@@ -1025,12 +1054,27 @@ function ClientMaster() {
                     </select>
                   </div>
 
+                  <div>
+                    <label htmlFor="client-filter-category" className="block text-xs font-medium text-muted-foreground mb-1.5">Category</label>
+                    <select
+                      id="client-filter-category"
+                      value={categoryFilter}
+                      onChange={(e) => { setCategoryFilter(e.target.value); setCurrentPage(1); }}
+                      className={filterControlClass}
+                    >
+                      <option value="all">All</option>
+                      <option value="sales">Sales</option>
+                      <option value="service">Service</option>
+                    </select>
+                  </div>
+
                   {moreFiltersActiveCount > 0 && (
                     <button
                       type="button"
                       onClick={() => {
                         setTrackerStatusFilter("all")
                         setNewStatusFilter("all")
+                        setCategoryFilter("all")
                         setCurrentPage(1)
                       }}
                       className="h-8 w-full rounded-md border border-destructive/30 text-center text-sm font-medium text-destructive transition-colors hover:bg-destructive/10"
@@ -1051,6 +1095,7 @@ function ClientMaster() {
                   onClick={() => {
                     setTrackerStatusFilter("all")
                     setNewStatusFilter("all")
+                    setCategoryFilter("all")
                     setSearchQuery("")
                     setCurrentPage(1)
                   }}
@@ -1106,6 +1151,7 @@ function ClientMaster() {
         <div className="flex-1 min-h-0 overflow-hidden relative">
           <DataTable
             ariaLabel="Clients"
+            loading={isLoading}
             emptyTitle="No clients found"
             emptyDescription="Try a different tab, search or filter."
             headers={headers}

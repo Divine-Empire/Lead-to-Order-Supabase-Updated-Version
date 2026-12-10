@@ -4,7 +4,7 @@
 //   - Item Name is the COMMON item name, printed once (the client does not need each
 //     series' own item name / code). It has a fixed width and its text wraps inside it.
 //   - A series column (Technical Spec, Remarks, Rate, Amount, Media, ...) is printed in
-//     BOTH series (5 ticked = 10 printed). At most MAX_PDF_COLUMNS may be ticked.
+//     BOTH series (6 ticked = 12 printed). At most MAX_PDF_COLUMNS may be ticked.
 //   - GST % and Units are printed once, right after Item Name, and are not limited.
 //   - Qty is a series column (printed in both series, counts toward the limit).
 //   - Media = the item's image (click opens it in a new tab) with its video button below.
@@ -12,7 +12,7 @@
 // The selection lives in hiddenColumns.pdfColumns so it travels with the other column
 // toggles to the preview and the PDF generator.
 
-export const MAX_PDF_COLUMNS = 5;
+export const MAX_PDF_COLUMNS = 6;
 
 // Printed after S No., before the two series.
 export const PDF_LEAD_OPTIONS = [
@@ -44,7 +44,7 @@ export const DEFAULT_PDF_COLUMNS = ["name", "gst", "units", "spec", "remarks", "
 // Relative widths (the table is scaled to the page). Fixed per column: they do not
 // change with the text, which wraps inside the column. Shared by the preview and the PDF.
 export const COL_WEIGHT = {
-  sno: 3.6, name: 14, spec: 18, remarks: 8, rate: 8, disc: 4.5, flat: 6, amount: 9, media: 8,
+  sno: 3.6, name: 14, spec: 18, remarks: 8, rate: 7.2, disc: 4.5, flat: 6, amount: 8.1, media: 8,
   gst: 4.5, qty: 4.2, units: 4.8,
 };
 

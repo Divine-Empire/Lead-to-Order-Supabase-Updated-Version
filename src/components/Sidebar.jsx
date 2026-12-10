@@ -4,7 +4,6 @@ import { useContext, useState, useEffect } from "react"
 import { ChevronsLeft, ChevronsRight, MapPin, X, ClipboardList, Users, CalendarDays } from "lucide-react"
 import { AuthContext } from "../App"
 import supabase from "../utils/supabase"
-import { fetchClosedIdSet, countOpenRows } from "../utils/pendingStatus"
 
 function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
     const location = useLocation()
@@ -36,81 +35,18 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
                 // access); admins see the true system-wide counts.
                 const usernamesToFilter = isAdmin() ? null : getUsernamesToFilter();
 
-                // Call Tracker Pending count
+                // Call Tracker + Enquiry Tracker pending counts: ONE database call
+                // (Database/64_sidebar_counts_rpc.sql) instead of paging every
+                // tracker / enquiry row into the browser.
                 let callCount = 0;
-                try {
-                    // Group 1: leads where planned_at is not null and id not in call_tracker_for_leads
-                    let allTrackerData = [];
-                    let fetchMore = true;
-                    let currentFrom = 0;
-
-                    while (fetchMore) {
-                        let trackerQuery = supabase
-                            .from("lto_call_tracker_for_leads")
-                            .select("lead_id, enquiry_received_status, created_at, sc_name")
-                            .order("created_at", { ascending: false });
-                        if (usernamesToFilter) trackerQuery = trackerQuery.in("sc_name", usernamesToFilter);
-                        const { data, error } = await trackerQuery.range(currentFrom, currentFrom + 999);
-
-                        if (error) break;
-                        if (data && data.length > 0) {
-                            allTrackerData = [...allTrackerData, ...data];
-                            currentFrom += 1000;
-                            if (data.length < 1000) fetchMore = false;
-                        } else {
-                            fetchMore = false;
-                        }
-                    }
-
-                    const latestTrackerPerLead = new Map();
-                    allTrackerData.forEach(row => {
-                        if (row.lead_id && !latestTrackerPerLead.has(row.lead_id)) {
-                            latestTrackerPerLead.set(row.lead_id, row);
-                        }
-                    });
-
-                    const existingLeadIds = Array.from(latestTrackerPerLead.keys());
-
-                    let group1Query = supabase
-                        .from("lto_leads")
-                        .select("id")
-                        .not("planned_at", "is", null);
-                    if (usernamesToFilter) group1Query = group1Query.in("sc_name", usernamesToFilter);
-
-                    const { data: g1Leads } = await group1Query;
-                    const existingIdsSet = new Set(existingLeadIds);
-                    const g1Count = (g1Leads || []).filter(lead => !existingIdsSet.has(lead.id)).length;
-
-                    // Group 2 count: latest records where status != 'yes'
-                    const group2Count = Array.from(latestTrackerPerLead.values()).filter(row => 
-                        !row.enquiry_received_status || row.enquiry_received_status.toLowerCase() !== 'yes'
-                    ).length;
-
-                    callCount = g1Count + group2Count;
-                } catch (e) {
-                    console.error("Error fetching call tracker count:", e);
-                }
-
-                // Enquiry Tracker Pending count -- "pending" means no tracker
-                // row has ever recorded a completed order status (yes/no),
-                // matching the Enquiry Tracker page's Pending tab definition.
-                // Paginates in chunks of 500 instead of a single unpaginated
-                // fetch (which PostgREST silently caps at 1000 rows).
                 let enquiryCount = 0;
                 try {
-                    const [closedLeadIds, closedEnquiryIds] = await Promise.all([
-                        fetchClosedIdSet("lto_enquiry_tracker_for_leads", "lead_id"),
-                        fetchClosedIdSet("lto_enquiry_tracker", "enquiry_id"),
-                    ]);
-
-                    const [pendingLeadsCount, pendingDirectCount] = await Promise.all([
-                        countOpenRows("lto_call_tracker_for_leads", "lead_id", closedLeadIds, true, usernamesToFilter),
-                        countOpenRows("lto_enquiries", "id", closedEnquiryIds, false, usernamesToFilter),
-                    ]);
-
-                    enquiryCount = pendingLeadsCount + pendingDirectCount;
+                    const { data, error } = await supabase.rpc("lto_sidebar_counts", { p_sc_names: usernamesToFilter });
+                    if (error) throw error;
+                    callCount = Number(data?.call_tracker) || 0;
+                    enquiryCount = Number(data?.enquiry_tracker) || 0;
                 } catch (e) {
-                    console.error("Error fetching enquiry tracker count:", e);
+                    console.error("Error fetching tracker counts:", e);
                 }
 
                 let clientTotalQuery = supabase.from("lto_client_master").select("*", { count: "exact", head: true });

@@ -272,7 +272,7 @@ export const syncClientOnOrderConversion = async (enquiryNo, creditTerms = {}) =
       const { error: err } = await supabase.from("lto_client_master").update(clientPayload).eq("uuid", existingClient.uuid);
       cmError = err;
     } else {
-      const { error: err } = await supabase.from("lto_client_master").insert([clientPayload]);
+      const { error: err } = await supabase.from("lto_client_master").insert([{ ...clientPayload, category: "sales" }]);
       cmError = err;
     }
 

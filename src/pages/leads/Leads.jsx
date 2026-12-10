@@ -394,6 +394,7 @@ function ExcelImportModal({ onClose, onSaved }) {
             crm_name: resolved?.crmName || null,
             sales_type: r.sales_type || null,
             isRelevant: true,
+            category: "sales",
             already_in_tracker: `Call-Tracker (${r.lead_no})`,
           });
         }
@@ -1055,7 +1056,8 @@ function Leads() {
             credit_days: formData.creditDays ? parseInt(formData.creditDays, 10) : null,
             credit_limit: formData.creditLimit ? parseFloat(formData.creditLimit) : null,
             sales_type: finalSalesType || null,
-            "isRelevant": true
+            "isRelevant": true,
+            category: "sales"
           };
 
           const { data: newClientRow, error: cmInsertErr } = await supabase

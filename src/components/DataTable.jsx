@@ -1,7 +1,7 @@
 import React from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import DragScrollTable from './DragScrollTable';
-import { EmptyState } from './TableStates';
+import { EmptyState, TableLoading } from './TableStates';
 
 /**
  * DataTable
@@ -10,6 +10,8 @@ import { EmptyState } from './TableStates';
  * Callers keep owning the rows (renderRow / renderCard) and the pagination state.
  * Optional: pass `emptyTitle` (+ `emptyDescription`, `emptyAction`) to show a real empty
  * state when `data` is empty; omit it where the page already handles emptiness itself.
+ * Optional: `loading` shows a spinner inside the table area (the empty state is held back
+ * until loading ends; rows already on screen stay visible under a light overlay).
  */
 const DataTable = ({
   headers,
@@ -34,8 +36,9 @@ const DataTable = ({
   emptyDescription,
   emptyAction,
   ariaLabel = 'Data table',
+  loading = false,
 }) => {
-  const showEmpty = data.length === 0 && !!emptyTitle;
+  const showEmpty = data.length === 0 && !!emptyTitle && !loading;
   const emptyNode = showEmpty ? (
     <EmptyState title={emptyTitle} description={emptyDescription} action={emptyAction} />
   ) : null;
@@ -43,7 +46,8 @@ const DataTable = ({
   return (
     <div className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded-lg border border-brand-200 bg-card shadow-sm">
       {/* Mobile Card View (Hidden on Desktop) */}
-      <div className="md:hidden grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 overflow-y-auto flex-1 bg-secondary/50 scrollbar-hide content-start">
+      <div className="relative md:hidden grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 overflow-y-auto flex-1 bg-secondary/50 scrollbar-hide content-start">
+        {loading && <TableLoading solid={data.length === 0} />}
         {data.length > 0 && (
           data.map((item, index) => renderCard(item, index))
         )}
@@ -51,7 +55,8 @@ const DataTable = ({
       </div>
 
       {/* Desktop Table View (Hidden on Mobile) */}
-      <div className="hidden md:flex flex-col flex-1 min-h-0 overflow-hidden">
+      <div className="relative hidden md:flex flex-col flex-1 min-h-0 overflow-hidden">
+        {loading && <TableLoading solid={data.length === 0} />}
         <DragScrollTable className="w-full flex-1 min-h-0" ariaLabel={`${ariaLabel}, scrollable`}>
           <table
             aria-label={ariaLabel}
@@ -114,7 +119,7 @@ const DataTable = ({
           <>
             <p className="tabular-nums" aria-live="polite">
               {totalResults === 0
-                ? 'No rows'
+                ? (loading ? 'Loading...' : 'No rows')
                 : `Showing ${(currentPage - 1) * itemsPerPage + 1}–${Math.min(currentPage * itemsPerPage, totalResults)} of ${totalResults}`}
             </p>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2 whitespace-nowrap">

@@ -19,8 +19,6 @@ export const SERIES = [
   { key: "ultra", title: "ULTRA TOUGH SERIES", note: "", warranty: "1 Year warranty", maxDiscount: null, type: "ut_series" },
 ];
 
-export const SERIES_TYPE = { lite: "lite_series", ultra: "ut_series" };
-
 export const emptySeries = () => ({
   itemUuid: "", // lto_items.uuid of this series' item
   code: "", // that item's code

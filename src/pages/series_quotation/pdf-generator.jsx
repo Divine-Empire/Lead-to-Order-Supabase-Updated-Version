@@ -826,6 +826,14 @@ const QuotationPDFDocument = ({
                     bandStart(c) ? { borderLeftWidth: 1.5, borderLeftColor: "#9ca3af", borderLeftStyle: "solid" } : {},
                     idx === allCols.length - 1 ? { borderRightWidth: 0 } : {},
                   ];
+                  // Finalization: a series that is not ticked prints only a dash in every column.
+                  if (c.series && finalization && !isPicked(item, c.series)) {
+                    return (
+                      <View key={c.id} style={base}>
+                        <Text style={[styles.tableCellText, { fontSize: dynamicFontSize }]}>—</Text>
+                      </View>
+                    );
+                  }
                   if (c.col === "spec") {
                     const sr = getSeries(item, c.series);
                     return (
@@ -862,8 +870,8 @@ const QuotationPDFDocument = ({
                         ))}
                         {hasVid && (
                           <Link src={vidLink} style={{ textDecoration: "none", marginTop: hasImg ? 3 : 0 }}>
-                            <View style={{ borderWidth: 1, borderColor: "#2274B8", borderStyle: "solid", backgroundColor: "#F0F6FC", borderRadius: 3, paddingVertical: 3, paddingHorizontal: 4, alignItems: "center" }}>
-                              <Text style={{ fontSize: dynamicFontSize - 0.5, fontWeight: "bold", color: "#2274B8" }}>Watch Video</Text>
+                            <View style={{ width: "75%", borderWidth: 1, borderColor: "#2274B8", borderStyle: "solid", backgroundColor: "#F0F6FC", borderRadius: 2.5, paddingVertical: 0.6, paddingHorizontal: 3, alignItems: "center" }}>
+                              <Text style={{ fontSize: (dynamicFontSize - 0.5) * 0.75, lineHeight: 1, fontWeight: "bold", color: "#2274B8" }}>Watch Video</Text>
                             </View>
                           </Link>
                         )}

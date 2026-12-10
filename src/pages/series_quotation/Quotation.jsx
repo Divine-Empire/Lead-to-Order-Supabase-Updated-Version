@@ -55,7 +55,7 @@ function Quotation() {
     hideFlatDisc: true,
     hideTotalFlatDisc: false,
     hideSpecialDiscount: false,
-    pdfColumns: DEFAULT_PDF_COLUMNS, // columns printed in the preview + PDF (max 5 series columns, see pdf-columns.js)
+    pdfColumns: DEFAULT_PDF_COLUMNS, // columns printed in the preview + PDF (max 6 series columns, see pdf-columns.js)
   };
   const [hiddenColumns, setHiddenColumns] = useState(DEFAULT_HIDDEN_COLUMNS);
 
