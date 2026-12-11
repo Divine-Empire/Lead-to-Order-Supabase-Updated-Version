@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useContext } from "react";
 import { useNavigate } from "react-router-dom";
-import { Plus, Pencil, Trash2, RefreshCw, SlidersHorizontal, ChevronDown } from "lucide-react";
+import { Plus, Pencil, Trash2, RefreshCw, SlidersHorizontal, ChevronDown, Upload } from "lucide-react";
 import ColumnSelector from "../../components/ColumnSelector";
 import StatusTabs from "../../components/StatusTabs";
 import { FilterSearch, filterControlClass } from "../../components/FilterBar";
@@ -15,6 +15,8 @@ import { AuthContext } from "../../App";
 import useConfirmDialog from "../../components/useConfirmDialog";
 import { getStateCodeFromName } from "../../utils/gstStateCodes";
 import { isOtherClientsGroup } from "../../utils/scAssignment";
+import { generateAndAssignClientCode } from "./ClientCodeGen";
+import ClientImportDialog from "./ClientImportDialog";
 
 // Read-only list view (Database/65_*.sql): every lto_client_master column the page
 // shows plus the primary contact, WITHOUT the expensive has_open_work / has_any_work
@@ -57,6 +59,7 @@ function ClientMaster() {
   // same way the Columns toggle already works (ref + click-outside), so it's
   // one more control in the row instead of three.
   const [showFiltersPopover, setShowFiltersPopover] = useState(false);
+  const [showImportDialog, setShowImportDialog] = useState(false);
   const filtersPopoverRef = useRef(null);
 
   useEffect(() => {
@@ -84,7 +87,8 @@ function ClientMaster() {
     stateCode: "",
     creditDays: "",
     creditLimit: "",
-    salesType: ""
+    salesType: "",
+    clientType: "New"
   });
 
   // Filter States -- Company/State dropdowns were removed; the search box
@@ -392,7 +396,8 @@ function ClientMaster() {
         stateCode: client.stateCode || "",
         creditDays: client.creditDays !== "" ? String(client.creditDays) : "",
         creditLimit: client.creditLimit !== "" ? String(client.creditLimit) : "",
-        salesType: client.salesType || ""
+        salesType: client.salesType || "",
+        clientType: client.clientType || "New"
       });
     } else {
       setFormData({
@@ -407,7 +412,8 @@ function ClientMaster() {
         stateCode: "",
         creditDays: "",
         creditLimit: "",
-        salesType: ""
+        salesType: "",
+        clientType: "New"
       });
     }
     setContacts(mode === "edit" ? [] : [emptyContact(true)]);
@@ -599,6 +605,44 @@ function ClientMaster() {
     const firstPrimary = cleanedContacts.findIndex((c) => c.is_primary);
     cleanedContacts.forEach((c, i) => { c.is_primary = i === (firstPrimary === -1 ? 0 : firstPrimary); });
 
+    // Admin picks the client type when adding. "Existing" that the system
+    // wouldn't derive on its own (no order yet) is allowed, but only after
+    // the admin has seen why -- see lto_client_type_preview (Database/67_*.sql).
+    const chosenType = modalMode === "add" ? formData.clientType || "New" : null;
+    if (chosenType === "Existing") {
+      let preview = null;
+      try {
+        const { data: pv, error: pvErr } = await supabase.rpc("lto_client_type_preview", { p_company_name: formData.companyName });
+        if (pvErr) throw pvErr;
+        preview = pv;
+      } catch (pvErr) {
+        console.error("Client type preview failed:", pvErr);
+      }
+      if (preview && preview.suggested !== "Existing") {
+        const lines = [];
+        const enqTotal = Number(preview.enquiries) || 0;
+        const leadTotal = Number(preview.leads) || 0;
+        const openTotal = (Number(preview.open_enquiries) || 0) + (Number(preview.open_leads) || 0);
+        if (enqTotal + leadTotal === 0) {
+          lines.push("• No enquiry or lead exists for this company name.");
+        } else {
+          lines.push(`• Found ${enqTotal} enquiry(ies) and ${leadTotal} lead(s) for this company.`);
+          lines.push(`• Open: ${openTotal}, closed without an order: ${enqTotal + leadTotal - openTotal}.`);
+        }
+        lines.push("• Orders received: 0 (a company becomes Existing automatically only after its first order).");
+        const proceed = await confirmAsync({
+          title: `System would mark this client as "${preview.suggested}"`,
+          confirmText: "Create as Existing",
+          destructive: false,
+          message:
+            `"${formData.companyName.trim()}" has no order yet, so the system would classify it as ${preview.suggested}.\n\n` +
+            lines.join("\n") +
+            `\n\nCreating it as Existing will also generate its Client Code now.`,
+        });
+        if (!proceed) return;
+      }
+    }
+
     setIsSaving(true);
     const supabaseData = {
       company_name: formData.companyName,
@@ -620,7 +664,10 @@ function ClientMaster() {
       updated_at: new Date().toISOString()
     };
     // Not a form field: a client added from Master is a 'sales' client (DB default 'sales').
-    if (modalMode === "add") supabaseData.category = "sales";
+    if (modalMode === "add") {
+      supabaseData.category = "sales";
+      supabaseData.client_type = chosenType;
+    }
 
     try {
       if (modalMode === "add") {
@@ -628,6 +675,16 @@ function ClientMaster() {
         if (error) throw error;
         if (!data) throw new Error("Insert did not return the new client row.");
         await saveContacts(data.uuid, cleanedContacts);
+        if (chosenType === "Existing") {
+          // Code first: client_type then recomputes to Existing on its own
+          // (a client with a code is always Existing).
+          const codeOk = await generateAndAssignClientCode(formData.companyName);
+          if (!codeOk) showNotification("Client added, but its Client Code could not be generated. Please retry.", "error");
+        } else {
+          // The insert trigger recomputes client_type from the system's view;
+          // the admin's explicit New/Lost choice wins.
+          await supabase.from(TABLES.CLIENT_MASTER).update({ client_type: chosenType }).eq("uuid", data.uuid);
+        }
       } else {
         const { data: existing, error: checkError } = await supabase
           .from(TABLES.CLIENT_MASTER)
@@ -1006,10 +1063,11 @@ function ClientMaster() {
                 aria-haspopup="true"
                 aria-expanded={showFiltersPopover}
                 onClick={() => setShowFiltersPopover(prev => !prev)}
-                className="inline-flex h-9 items-center gap-2 rounded-md border border-input bg-card px-3 text-sm text-foreground transition-colors hover:bg-accent"
+                aria-label="Filters"
+                title="Filters"
+                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-input bg-card px-2.5 text-sm text-foreground transition-colors hover:bg-accent"
               >
                 <SlidersHorizontal size={16} aria-hidden="true" />
-                <span>Filters</span>
                 {moreFiltersActiveCount > 0 && (
                   <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-primary px-1 text-[11px] font-semibold text-primary-foreground">
                     {moreFiltersActiveCount}
@@ -1024,6 +1082,7 @@ function ClientMaster() {
                   onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setShowFiltersPopover(false); } }}
                   className="absolute left-0 top-full z-50 mt-1 w-72 space-y-4 rounded-md border bg-popover p-4 shadow-lg"
                 >
+                  <h3 className="border-b pb-2 text-sm font-semibold text-foreground">Filters</h3>
                   <div>
                     <label htmlFor="client-filter-tracker" className="block text-xs font-medium text-muted-foreground mb-1.5">Already In Tracker</label>
                     <select
@@ -1134,6 +1193,18 @@ function ClientMaster() {
               {isAdmin() && (
                 <button
                   type="button"
+                  onClick={() => { loadGroupOptions(); setShowImportDialog(true); }}
+                  className="flex h-9 w-9 items-center justify-center rounded-md border border-input bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  aria-label="Bulk import clients"
+                  title="Bulk import (template / CSV)"
+                >
+                  <Upload size={16} aria-hidden="true" />
+                </button>
+              )}
+
+              {isAdmin() && (
+                <button
+                  type="button"
                   onClick={() => handleOpenModal("add")}
                   className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
                 >
@@ -1236,6 +1307,16 @@ function ClientMaster() {
               <label htmlFor="client-field-11" className="block text-sm font-medium text-foreground">Credit Limit</label>
               <input id="client-field-11" type="number" step="0.01" value={formData.creditLimit} onChange={e => setFormData({...formData, creditLimit: e.target.value})} className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none" />
             </div>
+            {modalMode === "add" && (
+              <div className="space-y-2">
+                <label htmlFor="client-field-type" className="block text-sm font-medium text-foreground">Client Type</label>
+                <select id="client-field-type" value={formData.clientType} onChange={e => setFormData({...formData, clientType: e.target.value})} className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none">
+                  <option value="New">New</option>
+                  <option value="Existing">Existing (generates Client Code)</option>
+                  <option value="Lost">Lost</option>
+                </select>
+              </div>
+            )}
             <div className="space-y-2">
               <label htmlFor="client-field-12" className="block text-sm font-medium text-foreground">Sales Type</label>
               <select id="client-field-12" value={formData.salesType} onChange={e => setFormData({...formData, salesType: e.target.value})} className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none">
@@ -1254,6 +1335,15 @@ function ClientMaster() {
             </div>
           </div>
         </ModalForm>
+      {isAdmin() && (
+        <ClientImportDialog
+          isOpen={showImportDialog}
+          onClose={() => setShowImportDialog(false)}
+          options={{ states: stateOptions, scs: scOptions, crms: crmOptions, serviceCrms: serviceCrmOptions, groups: groupOptions }}
+          onImported={() => fetchClients(true)}
+          showNotification={showNotification}
+        />
+      )}
       {confirmDialog}
     </div>
   );
