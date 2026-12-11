@@ -83,20 +83,45 @@ export const resolveScByRules = async (activeRules, { salesType, leadSource, nob
   return { scName: candidate?.sc_name || null };
 };
 
+// Escapes % and _ so a company/group name is matched literally by ilike.
+export const escapeLike = (v) => String(v || "").trim().replace(/[\\%_]/g, (c) => "\\" + c);
+
+// The CRM already recorded for a group: the latest-created company of that
+// group that has one. Used when a client/enquiry has its SC but no CRM yet,
+// so a group's CRM is never lost just because the newest company has none.
+export const resolveGroupCrm = async (groupName) => {
+  const g = (groupName || "").trim();
+  if (!g || isOtherClientsGroup(g)) return null;
+  try {
+    const { data, error } = await supabase
+      .from("lto_client_master")
+      .select("crm_name")
+      .ilike("company_group_name", escapeLike(g))
+      .not("crm_name", "is", null)
+      .not("crm_name", "eq", "")
+      .order("created_at", { ascending: false })
+      .limit(1);
+    if (!error && data && data.length > 0) return data[0].crm_name || null;
+  } catch (err) {
+    console.error("resolveGroupCrm: error reading group CRM", err);
+  }
+  return null;
+};
+
 /**
- * Rule:
+ * Rule (lto_client_master is the source of truth):
  *   - groupName is set and isn't the "OTHER CLIENTS" catch-all: copy
- *     sc_name AND crm_name from the most recently CREATED existing company
- *     in that same group (skips rows with no sc_name at all -- if none of
- *     the group's companies have an SC yet, falls through to the
- *     round-robin below instead of propagating a blank).
+ *     sc_name from the most recently CREATED company in that group that has
+ *     one, and crm_name from that same company -- or, if it has none, from the
+ *     latest company of the group that does (the group's CRM is not lost).
+ *     If none of the group's companies have an SC yet, falls through to the
+ *     round-robin below.
  *   - Otherwise (no group, or "OTHER CLIENTS"): run the sc_distribution
  *     round-robin (sales_type + lead_source + nob matching, advancing the
  *     is_next_in_line pointer) for SC. CRE is left null -- it's only ever
  *     assigned later, at order-conversion time (see orderConversionClientSync.js).
  *
- * Returns { scName, crmName } -- crmName is null unless the group-copy
- * path applied and that company actually had one set.
+ * Returns { scName, crmName }.
  */
 export const resolveScAndCreForNewCompany = async ({ groupName, salesType, leadSource, nob }) => {
   const trimmedGroup = (groupName || "").trim();
@@ -106,14 +131,15 @@ export const resolveScAndCreForNewCompany = async ({ groupName, salesType, leadS
       const { data: groupClients, error } = await supabase
         .from("lto_client_master")
         .select("sc_name, crm_name")
-        .ilike("company_group_name", trimmedGroup)
+        .ilike("company_group_name", escapeLike(trimmedGroup))
         .not("sc_name", "is", null)
         .not("sc_name", "eq", "")
         .order("created_at", { ascending: false })
         .limit(1);
 
       if (!error && groupClients && groupClients.length > 0) {
-        return { scName: groupClients[0].sc_name || null, crmName: groupClients[0].crm_name || null };
+        const crmName = groupClients[0].crm_name || (await resolveGroupCrm(trimmedGroup));
+        return { scName: groupClients[0].sc_name || null, crmName: crmName || null };
       }
     } catch (err) {
       console.error("resolveScAndCreForNewCompany: error checking group SC/CRE", err);

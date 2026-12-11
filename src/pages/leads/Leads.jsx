@@ -5,7 +5,7 @@ import { useSearchParams } from "react-router-dom";
 import { AuthContext } from "../../App";
 import supabase from "../../utils/supabase";
 import * as XLSX from "xlsx";
-import { resolveScAndCreForNewCompany } from "../../utils/scAssignment";
+import { resolveScAndCreForNewCompany, resolveGroupCrm, escapeLike } from "../../utils/scAssignment";
 import { getStateCodeFromName } from "../../utils/gstStateCodes";
 import useDialogBehavior from "../../components/useDialogBehavior";
 import useDuplicateOpenRecordsDialog from "../../components/DuplicateOpenRecordsDialog";
@@ -282,9 +282,22 @@ function ExcelImportModal({ onClose, onSaved }) {
         const compName = (row.companyName || "").trim();
         if (!compName || resolvedScByCompany.has(norm(compName))) continue;
         const existing = existingByName.get(norm(compName));
-        if (existing) continue;
+        if (existing) {
+          // Existing client: Client Master's SC/CRM win. Only a CRM the master
+          // lacks is looked up (the group's), without touching SC rotation.
+          if (existing.sc_name && !existing.crm_name) {
+            const groupCrm = await resolveGroupCrm(existing.company_group_name || row.groupName);
+            if (groupCrm) resolvedScByCompany.set(norm(compName), { scName: null, crmName: groupCrm });
+          }
+          continue;
+        }
         const ownSc = (row.scName || row.handlePerson || "").trim();
-        if (ownSc) continue;
+        if (ownSc) {
+          // The sheet names the SC; the group's CRM (if any) still applies.
+          const groupCrm = await resolveGroupCrm(row.groupName);
+          if (groupCrm) resolvedScByCompany.set(norm(compName), { scName: null, crmName: groupCrm });
+          continue;
+        }
         const resolved = await resolveScAndCreForNewCompany({
           // row.groupName is already resolved (its own column, falling back
           // to the Step 1 default) during the Excel-parse step above.
@@ -301,7 +314,11 @@ function ExcelImportModal({ onClose, onSaved }) {
         const plannedAtDate = new Date(createdAtDate.getTime() + tatOffsetMs);
         const compName = (row.companyName || "").trim();
         const resolved = resolvedScByCompany.get(norm(compName));
-        const scName = row.scName || row.handlePerson || resolved?.scName || "";
+        const existingMaster = existingByName.get(norm(compName));
+        // Existing client -> the master's SC/CRM; new client -> the sheet's SC
+        // (if given), else the resolved one.
+        const scName = existingMaster?.sc_name || row.scName || row.handlePerson || resolved?.scName || "";
+        const crmName = existingMaster?.crm_name || resolved?.crmName || null;
 
         return {
           created_at: createdAtDate.toISOString(),
@@ -313,6 +330,7 @@ function ExcelImportModal({ onClose, onSaved }) {
           phone_number: row.phoneNumber || "",
           person_name: row.personName || "",
           sc_name: scName,
+          crm_name: crmName,
           location: row.location || "",
           email_address: row.email || "",
           state: row.state || "",
@@ -991,11 +1009,16 @@ function Leads() {
       const clientMasterBackfill = {};
       const compNameTrimmed = (formData.companyName || "").trim();
       if (compNameTrimmed) {
-        const { data: existingClient, error: clientCheckErr } = await supabase
+        // Literal (wildcard-escaped), duplicate-safe lookup: a name containing
+        // % or _, or two master rows with the same name, must not make the
+        // client look "not found" and skip the master's SC/CRM.
+        const { data: existingRows, error: clientCheckErr } = await supabase
           .from("lto_client_master")
           .select("uuid, company_name, sales_type, sc_name, crm_name, company_group_name")
-          .ilike("company_name", compNameTrimmed)
-          .maybeSingle();
+          .ilike("company_name", escapeLike(compNameTrimmed))
+          .order("updated_at", { ascending: false })
+          .limit(1);
+        const existingClient = existingRows && existingRows.length > 0 ? existingRows[0] : null;
 
         if (!clientCheckErr && existingClient) {
           existingClientSalesType = existingClient.sales_type ? existingClient.sales_type.trim() : "";
@@ -1006,10 +1029,21 @@ function Leads() {
           // real group -> copy the group's SC+CRM; OTHER CLIENTS/no group
           // -> sc_distribution round-robin for SC only (CRM comes later,
           // at order conversion).
+          // Client Master is the source of truth: its SC/CRM win over whatever
+          // the form carried (the form value is only a fallback when the
+          // master has none).
           if (existingClient.sc_name) {
-            assignedScName = assignedScName || existingClient.sc_name;
+            assignedScName = existingClient.sc_name;
           }
           assignedCrmName = existingClient.crm_name || null;
+          if (existingClient.sc_name && !existingClient.crm_name) {
+            // SC is known but CRM is not: take the group's CRM (no SC rotation).
+            const groupCrm = await resolveGroupCrm(existingClient.company_group_name || formData.groupName);
+            if (groupCrm) {
+              assignedCrmName = groupCrm;
+              clientMasterBackfill.crm_name = groupCrm;
+            }
+          }
           if (!existingClient.sc_name) {
             const resolved = await resolveScAndCreForNewCompany({
               groupName: existingClient.company_group_name || formData.groupName,
@@ -1109,6 +1143,7 @@ function Leads() {
         phone_number: formData.phoneNumber || "",
         person_name: formData.salespersonName || "",
         sc_name: assignedScName || "",
+        crm_name: assignedCrmName || null,
         location: formData.location || "",
         email_address: formData.email || "",
         state: formData.state || "",

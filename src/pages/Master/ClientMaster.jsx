@@ -13,6 +13,7 @@ import { emptyContact } from "./clientContactUtils";
 import { TABLES, COLUMNS } from "../../constants/dbSchema";
 import { AuthContext } from "../../App";
 import useConfirmDialog from "../../components/useConfirmDialog";
+import { scCrmChanged, previewScCrmImpact, applyScCrmToOpenRecords, buildScCrmChangeMessage } from "../../utils/clientScCrmSync";
 import { getStateCodeFromName } from "../../utils/gstStateCodes";
 import { isOtherClientsGroup } from "../../utils/scAssignment";
 import { generateAndAssignClientCode } from "./ClientCodeGen";
@@ -593,6 +594,43 @@ function ClientMaster() {
       }
     }
 
+    // Client Master is the source of truth for SC/CRM: changing it on an
+    // existing client also moves that client's OPEN leads / enquiries. Show the
+    // admin exactly which ones before anything is saved.
+    const scCrmWillChange =
+      modalMode === "edit" &&
+      scCrmChanged(currentClient?.scName, currentClient?.crmName, scNameToSave, crmNameToSave);
+    if (scCrmWillChange) {
+      try {
+        const records = await previewScCrmImpact(currentClient.uuid, scNameToSave, crmNameToSave);
+        if (records.length > 0) {
+          const proceed = await confirmAsync({
+            title: "Change SC/CRM?",
+            confirmText: "Change and update open records",
+            destructive: false,
+            message: buildScCrmChangeMessage({
+              company: formData.companyName,
+              oldSc: currentClient?.scName,
+              oldCrm: currentClient?.crmName,
+              newSc: scNameToSave,
+              newCrm: crmNameToSave,
+              records,
+            }),
+          });
+          if (!proceed) return;
+        }
+      } catch (impactErr) {
+        console.error("Could not check the open records for this SC/CRM change:", impactErr);
+        const proceed = await confirmAsync({
+          title: "Could not check open records",
+          confirmText: "Save anyway",
+          destructive: false,
+          message: "The open leads/enquiries affected by this SC/CRM change could not be checked. Save the client anyway? (Open records will still be updated after saving.)",
+        });
+        if (!proceed) return;
+      }
+    }
+
     // Persons: drop fully blank rows, make sure exactly one is primary.
     const t = (v) => (v || "").trim();
     const cleanedContacts = contacts
@@ -669,6 +707,7 @@ function ClientMaster() {
       supabaseData.client_type = chosenType;
     }
 
+    let movedNotified = false;
     try {
       if (modalMode === "add") {
         const { data, error } = await supabase.from(TABLES.CLIENT_MASTER).insert([supabaseData]).select().single();
@@ -705,6 +744,19 @@ function ClientMaster() {
         if (error) throw error;
         if (!data) throw new Error("Update did not affect any row.");
         await saveContacts(currentClient.uuid, cleanedContacts);
+        if (scCrmWillChange) {
+          try {
+            const moved = await applyScCrmToOpenRecords(currentClient.uuid, scNameToSave, crmNameToSave);
+            if (moved.leads + moved.enquiries > 0) {
+              showNotification(`Client updated. SC/CRM also updated on ${moved.leads} open lead(s) and ${moved.enquiries} open enquiry(ies).`, "success");
+              movedNotified = true;
+            }
+          } catch (applyErr) {
+            console.error("Error updating open leads/enquiries for the new SC/CRM:", applyErr);
+            showNotification("Client saved, but its open leads/enquiries could not be updated: " + (applyErr.message || applyErr), "error");
+            movedNotified = true;
+          }
+        }
       }
 
       // A newly created group is now in the DB; offer it next time.
@@ -714,7 +766,7 @@ function ClientMaster() {
       }
       await fetchClients(true);
       handleCloseModal();
-      showNotification(modalMode === "add" ? "Client added successfully" : "Client updated successfully", "success");
+      if (!movedNotified) showNotification(modalMode === "add" ? "Client added successfully" : "Client updated successfully", "success");
     } catch (err) {
       console.error("Error saving client:", err);
       showNotification("Failed to save client: " + (err.message || err), "error");

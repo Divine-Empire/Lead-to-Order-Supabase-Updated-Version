@@ -9,7 +9,7 @@ import useDialogBehavior from "../../components/useDialogBehavior"
 import supabase from "../../utils/supabase"
 import ItemNameInput from "../../components/ItemNameInput";
 import { TABLES, COLUMNS } from "../../constants/dbSchema"
-import { resolveScAndCreForNewCompany } from "../../utils/scAssignment"
+import { resolveScAndCreForNewCompany, resolveGroupCrm, escapeLike } from "../../utils/scAssignment"
 import SearchableDropdown from "../../components/SearchableDropdown"
 import { toDbPersons } from "../../utils/assignToPerson"
 import { fetchContactsMap, syncClientContact } from "../../utils/clientContacts"
@@ -428,12 +428,14 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
       let existingClient = null;
       if (newCallTrackerData.companyName) {
         try {
-          const { data: clientRes } = await supabase
+          // Literal (wildcard-escaped), duplicate-safe lookup.
+          const { data: clientRows } = await supabase
             .from("lto_client_master")
             .select("uuid, client_code, sc_name, crm_name, company_group_name, state, state_code")
-            .ilike("company_name", newCallTrackerData.companyName.trim())
-            .maybeSingle();
-          existingClient = clientRes;
+            .ilike("company_name", escapeLike(newCallTrackerData.companyName))
+            .order("updated_at", { ascending: false })
+            .limit(1);
+          existingClient = clientRows && clientRows.length > 0 ? clientRows[0] : null;
         } catch (err) {
           console.warn("Could not fetch client from client_master:", err);
         }
@@ -448,9 +450,10 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
       let assignedScName = existingClient?.sc_name || newCallTrackerData.scName || null;
       let assignedCrmName = existingClient?.crm_name || newCallTrackerData.crmName || null;
 
+      const groupForLookup = existingClient?.company_group_name || newCallTrackerData.groupName;
       if (!assignedScName) {
         const resolved = await resolveScAndCreForNewCompany({
-          groupName: newCallTrackerData.groupName,
+          groupName: groupForLookup,
           salesType: enquiryFormData.salesType,
           leadSource: newCallTrackerData.leadSource,
           nob: enquiryFormData.nob,
@@ -459,6 +462,11 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
         if (!assignedCrmName) {
           assignedCrmName = resolved.crmName;
         }
+      }
+      // SC known but CRM still blank (e.g. the client has an SC but no CRM yet):
+      // take the group's CRM, without touching SC rotation.
+      if (assignedScName && !assignedCrmName) {
+        assignedCrmName = (await resolveGroupCrm(groupForLookup)) || null;
       }
 
       const baseRowData = {

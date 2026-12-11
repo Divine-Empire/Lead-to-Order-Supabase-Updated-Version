@@ -21,6 +21,7 @@
 //   3. Upserts lto_client_master, syncs crm_name back to the lead/enquiry
 //      record, and triggers client code generation.
 
+import { scCrmChanged, applyScCrmToOpenRecords } from "./clientScCrmSync";
 import { syncClientContact, syncClientContactByCompany } from "./clientContacts";
 import supabase from "./supabase";
 import { generateAndAssignClientCode } from "../pages/Master/ClientCodeGen";
@@ -254,6 +255,16 @@ export const syncClientOnOrderConversion = async (enquiryNo, creditTerms = {}) =
     if (existingClient) {
       const { error: err } = await supabase.from("lto_client_master").update(clientPayload).eq("uuid", existingClient.uuid);
       cmError = err;
+      // Client Master is the source of truth: if this conversion changed the
+      // client's SC/CRM, its other open leads/enquiries follow (logged in
+      // lto_sc_crm_change_log).
+      if (!err && scCrmChanged(existingClient.sc_name, existingClient.crm_name, clientPayload.sc_name, clientPayload.crm_name)) {
+        try {
+          await applyScCrmToOpenRecords(existingClient.uuid, clientPayload.sc_name, clientPayload.crm_name, "order conversion");
+        } catch (cascadeErr) {
+          console.error("syncClientOnOrderConversion: error updating open records for the new SC/CRM", cascadeErr);
+        }
+      }
     } else {
       const { error: err } = await supabase.from("lto_client_master").insert([{ ...clientPayload, category: "sales" }]);
       cmError = err;
