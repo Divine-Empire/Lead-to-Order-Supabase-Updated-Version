@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useContext } from "react";
 import { AuthContext } from "../../App";
 import useConfirmDialog from "../../components/useConfirmDialog";
-import { Plus, Pencil, Trash2, RefreshCw, ShieldCheck, Layers, MapPin, CheckSquare, Square, Users, Repeat } from "lucide-react";
+import { Plus, Pencil, Trash2, RefreshCw, ShieldCheck, Layers, Megaphone, CheckSquare, Square, Users, Repeat } from "lucide-react";
 import supabase from "../../utils/supabase";
 import PaginationBar from "../../components/PaginationBar";
 import MasterDialog from "../../components/MasterDialog";
 import { FilterSearch } from "../../components/FilterBar";
+
+const OTHER_SOURCES_LABEL = "Any other source / blank";
 
 export default function CREMgmt() {
   const { showNotification = () => {} } = useContext(AuthContext) || {};
@@ -16,8 +18,6 @@ export default function CREMgmt() {
 
   // Dropdown option sources from database
   const [groupOptions, setGroupOptions] = useState([]);
-  const [stateOptions, setStateOptions] = useState([]);
-  const [nobOptions, setNobOptions] = useState([]);
   const [crmOptions, setCrmOptions] = useState([]);
 
   // Modal states
@@ -25,10 +25,10 @@ export default function CREMgmt() {
   const [modalMode, setModalMode] = useState("add"); // 'add' | 'edit'
   const [currentItem, setCurrentItem] = useState(null);
   const [formData, setFormData] = useState({
-    category: "Group", // "Group" | "StateNOB"
+    category: "Group", // "Group" | "LeadSource" (LeadSource rules are fixed; only their CRM pool is edited)
     selectedCrms: [],
-    selectedKeys: [], // For Group: group names. For StateNOB: state names
-    selectedNobKeys: [], // For StateNOB: multiple NOB names
+    selectedKeys: [], // Group names (Group tier only)
+    leadSourceKeys: [], // Lead Source tier: fixed condition, read-only here
   });
 
   // Pagination State
@@ -51,6 +51,7 @@ export default function CREMgmt() {
       let query = supabase.from("lto_crm_distribution").select("*", { count: "exact" });
       query = query
         .order("tier", { ascending: true })
+        .order("lead_source_keys", { ascending: false })
         .order("created_at", { ascending: true })
         .range(from, to);
 
@@ -84,25 +85,12 @@ export default function CREMgmt() {
         setGroupOptions(uniqueGroups);
       }
 
-      // 2. Fetch state, nob, and crm_name from dropdown table
-      const fetchDropdownCat = (category) =>
-        supabase.from("lto_dropdown").select("value").eq("category", category);
-
-      const [
-        { data: states },
-        { data: nobs },
-        { data: crms }
-      ] = await Promise.all([
-        fetchDropdownCat("state"),
-        fetchDropdownCat("nob"),
-        fetchDropdownCat("crm_name")
-      ]);
+      // 2. Fetch crm_name from dropdown table
+      const { data: crms } = await supabase.from("lto_dropdown").select("value").eq("category", "crm_name");
 
       const cleanOptions = (arr) =>
         [...new Set((arr || []).map((r) => r.value).filter((v) => v && v.trim() !== ""))].sort();
 
-      setStateOptions(cleanOptions(states));
-      setNobOptions(cleanOptions(nobs));
       setCrmOptions(cleanOptions(crms));
     } catch (err) {
       console.error("Error fetching dynamic options for CRM Management:", err);
@@ -116,21 +104,20 @@ export default function CREMgmt() {
       const isGroup = (item.tier || "").toUpperCase() === "GROUP";
       const crmArray = Array.isArray(item.crm_names) ? item.crm_names : [];
       const groupArray = Array.isArray(item.group_name) ? item.group_name : [];
-      const stateArray = Array.isArray(item.state_keys) ? item.state_keys : [];
-      const nobArray = Array.isArray(item.nob_keys) ? item.nob_keys : [];
+      const sourceArray = Array.isArray(item.lead_source_keys) ? item.lead_source_keys : [];
 
       setFormData({
-        category: isGroup ? "Group" : "StateNOB",
+        category: isGroup ? "Group" : "LeadSource",
         selectedCrms: crmArray,
-        selectedKeys: isGroup ? groupArray : (stateArray.length > 0 ? stateArray : ["Any"]),
-        selectedNobKeys: isGroup ? [] : (nobArray.length > 0 ? nobArray : ["Any"]),
+        selectedKeys: isGroup ? groupArray : [],
+        leadSourceKeys: isGroup ? [] : sourceArray,
       });
     } else {
       setFormData({
         category: "Group",
         selectedCrms: crmOptions.length > 0 ? [crmOptions[0]] : [],
         selectedKeys: [],
-        selectedNobKeys: [],
+        leadSourceKeys: [],
       });
     }
     setIsModalOpen(true);
@@ -139,15 +126,6 @@ export default function CREMgmt() {
   const handleCloseModal = () => {
     setIsModalOpen(false);
     setCurrentItem(null);
-  };
-
-  const handleCategoryChange = (newCat) => {
-    setFormData((prev) => ({
-      ...prev,
-      category: newCat,
-      selectedKeys: [],
-      selectedNobKeys: [],
-    }));
   };
 
   const handleCrmToggle = (crm) => {
@@ -165,15 +143,6 @@ export default function CREMgmt() {
       const exists = current.includes(keyVal);
       const next = exists ? current.filter((k) => k !== keyVal) : [...current, keyVal];
       return { ...prev, selectedKeys: next };
-    });
-  };
-
-  const handleNobKeyToggle = (nobVal) => {
-    setFormData((prev) => {
-      const current = prev.selectedNobKeys || [];
-      const exists = current.includes(nobVal);
-      const next = exists ? current.filter((k) => k !== nobVal) : [...current, nobVal];
-      return { ...prev, selectedNobKeys: next };
     });
   };
 
@@ -216,13 +185,8 @@ export default function CREMgmt() {
       return;
     }
 
-    if (!formData.selectedKeys || formData.selectedKeys.length === 0) {
-      showNotification(`Please select at least one ${formData.category === "Group" ? "Group" : "State"} option.`, "error");
-      return;
-    }
-
-    if (formData.category === "StateNOB" && (!formData.selectedNobKeys || formData.selectedNobKeys.length === 0)) {
-      showNotification("Please select at least one NOB option for State-NOB Tier.", "error");
+    if (formData.category === "Group" && (!formData.selectedKeys || formData.selectedKeys.length === 0)) {
+      showNotification("Please select at least one Group option.", "error");
       return;
     }
 
@@ -239,8 +203,6 @@ export default function CREMgmt() {
           const payload = {
             tier: "Group",
             group_name: formData.selectedKeys,
-            state_keys: [],
-            nob_keys: [],
             crm_names: formData.selectedCrms,
             updated_at: new Date().toISOString(),
           };
@@ -258,48 +220,12 @@ export default function CREMgmt() {
           } else {
             await executeRuleUpsert(payload, false);
           }
-        } else {
-          // StateNOB tier
-          const sortedStates = [...formData.selectedKeys].sort().join(", ");
-          const sortedNobs = [...formData.selectedNobKeys].sort().join(", ");
-
-          const existing = data.find((r) => {
-            if ((r.tier || "").toUpperCase() === "GROUP") return false;
-            const rStates = Array.isArray(r.state_keys) ? [...r.state_keys].sort().join(", ") : "";
-            const rNobs = Array.isArray(r.nob_keys) ? [...r.nob_keys].sort().join(", ") : "";
-            return rStates.toLowerCase() === sortedStates.toLowerCase() && rNobs.toLowerCase() === sortedNobs.toLowerCase();
-          });
-
-          const payload = {
-            tier: "StateNOB",
-            group_name: [],
-            state_keys: formData.selectedKeys,
-            nob_keys: formData.selectedNobKeys,
-            crm_names: formData.selectedCrms,
-            updated_at: new Date().toISOString(),
-          };
-
-          if (existing) {
-            const updateExisting = await confirmAsync({
-              title: "Rule already exists",
-              message: `A rule for State(s) "${sortedStates}" + NOB(s) "${sortedNobs}" already exists. Do you want to update it?`,
-              confirmText: "Update",
-              destructive: false,
-            });
-            if (updateExisting) {
-              await executeRuleUpsert(payload, true, existing);
-            }
-          } else {
-            await executeRuleUpsert(payload, false);
-          }
         }
       } else {
         // Edit mode
         const payload = {
-          tier: formData.category,
-          group_name: formData.category === "Group" ? formData.selectedKeys : [],
-          state_keys: formData.category === "StateNOB" ? formData.selectedKeys : [],
-          nob_keys: formData.category === "StateNOB" ? formData.selectedNobKeys : [],
+          // Only the editable parts are written: a Lead Source rule's condition is fixed.
+          ...(formData.category === "Group" ? { group_name: formData.selectedKeys } : {}),
           crm_names: formData.selectedCrms,
           updated_at: new Date().toISOString(),
         };
@@ -317,9 +243,11 @@ export default function CREMgmt() {
 
   const handleDelete = async (row) => {
     const isGroup = (row.tier || "").toUpperCase() === "GROUP";
-    const label = isGroup
-      ? `Group(s) "${(row.group_name || []).join(", ")}"`
-      : `State(s) "${(row.state_keys || []).join(", ")}" + NOB(s) "${(row.nob_keys || []).join(", ")}"`;
+    if (!isGroup) {
+      showNotification("Lead Source rules are fixed and cannot be deleted. Edit the CRM pool instead.", "error");
+      return;
+    }
+    const label = `Group(s) "${(row.group_name || []).join(", ")}"`;
     if (!row?.uuid) {
       showNotification("Cannot delete: this rule has no uuid.", "error");
       return;
@@ -348,7 +276,7 @@ export default function CREMgmt() {
 
   // Tier filtering happens server-side above (via activeFilter in fetchData).
   // Search stays client-side, scoped to whatever's on the current page: the
-  // fields searched are array columns (group_name/state_keys/nob_keys/crm_names)
+  // fields searched are array columns (group_name/lead_source_keys/crm_names)
   // needing per-element substring matching, which PostgREST can't express as
   // a single filter without a custom RPC -- not worth it for a rules table
   // this small (a handful of CRM assignment rules, not customer-volume data).
@@ -357,8 +285,8 @@ export default function CREMgmt() {
     const q = searchQuery.toLowerCase();
     return (
       (Array.isArray(item.group_name) && item.group_name.some((g) => g.toLowerCase().includes(q))) ||
-      (Array.isArray(item.state_keys) && item.state_keys.some((s) => s.toLowerCase().includes(q))) ||
-      (Array.isArray(item.nob_keys) && item.nob_keys.some((n) => n.toLowerCase().includes(q))) ||
+      (Array.isArray(item.lead_source_keys) && item.lead_source_keys.some((l) => l.toLowerCase().includes(q))) ||
+      (item.tier === "LeadSource" && (item.lead_source_keys || []).length === 0 && "other blank any source lead source".includes(q)) ||
       (Array.isArray(item.crm_names) && item.crm_names.some((c) => c.toLowerCase().includes(q)))
     );
   });
@@ -376,14 +304,11 @@ export default function CREMgmt() {
     }
     return (
       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-info/10 text-info border border-info/20">
-        <MapPin aria-hidden="true" className="w-3.5 h-3.5" />
-        State-NOB Tier (Priority 2)
+        <Megaphone aria-hidden="true" className="w-3.5 h-3.5" />
+        Lead Source Tier (Priority 2)
       </span>
     );
   };
-
-  const stateListWithAny = ["Any", ...stateOptions];
-  const nobListWithAny = ["Any", ...nobOptions];
 
   return (
     <div className="flex flex-col gap-3 h-full min-h-0">
@@ -394,7 +319,7 @@ export default function CREMgmt() {
             <FilterSearch
               value={searchQuery}
               onChange={setSearchQuery}
-              placeholder="Search rules, states, NOB, or CRM names..."
+              placeholder="Search rules, groups, lead sources, or CRM names..."
               className="max-w-md flex-1"
             />
           <div className="flex items-center gap-2 ml-auto">
@@ -422,7 +347,9 @@ export default function CREMgmt() {
           </div>
           <p className="flex max-w-lg items-start gap-1.5 rounded-md border border-primary/20 bg-accent px-3 py-2 text-xs font-medium text-brand-800">
             <ShieldCheck aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-            <span>Hierarchy Priority: Group Tier (Priority 1) &rarr; State-NOB Tier (Priority 2)</span>
+            <span>
+              Priority: Group Tier (1) &rarr; Lead Source Tier (2). Lead Source: MANIQUIP STORE and every other / blank source each rotate round-robin across their CRMs with a separate counter. Applies when an order is converted and the client has no CRM yet.
+            </span>
           </p>
         </div>
 
@@ -473,23 +400,13 @@ export default function CREMgmt() {
                             </span>
                           </div>
                         ) : (
-                          <div className="flex flex-col gap-1">
-                            <div>
-                              <span className="font-bold text-info">State(s): </span>
-                              <span className="text-foreground font-semibold">
-                                {Array.isArray(row.state_keys) && row.state_keys.length > 0
-                                  ? row.state_keys.join(", ")
-                                  : "Any"}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="font-bold text-warning-foreground text-xs">NOB(s): </span>
-                              <span className="text-warning-foreground font-semibold text-xs">
-                                {Array.isArray(row.nob_keys) && row.nob_keys.length > 0
-                                  ? row.nob_keys.join(", ")
-                                  : "Any"}
-                              </span>
-                            </div>
+                          <div>
+                            <span className="font-bold text-info">Lead Source: </span>
+                            <span className="text-foreground font-semibold">
+                              {Array.isArray(row.lead_source_keys) && row.lead_source_keys.length > 0
+                                ? row.lead_source_keys.join(", ")
+                                : OTHER_SOURCES_LABEL}
+                            </span>
                           </div>
                         )}
                       </td>
@@ -534,6 +451,7 @@ export default function CREMgmt() {
                           >
                             <Pencil aria-hidden="true" className="w-4 h-4" />
                           </button>
+                          {isGroup && (
                           <button
                             onClick={() => handleDelete(row)}
                             className="flex h-8 w-8 items-center justify-center rounded-md text-destructive transition-colors hover:bg-destructive/10"
@@ -542,6 +460,7 @@ export default function CREMgmt() {
                           >
                             <Trash2 aria-hidden="true" className="w-4 h-4" />
                           </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -573,19 +492,10 @@ export default function CREMgmt() {
             <form onSubmit={handleSubmit} className="p-4 space-y-5">
               {/* Category Tier Selector */}
               <div className="space-y-1.5 pb-4 border-b">
-                <label htmlFor="crm-tier" className="block text-sm font-medium text-foreground">
-                  Hierarchy Category Tier <span className="text-destructive">*</span>
-                </label>
-                <select
-                  id="crm-tier"
-                  value={formData.category}
-                  onChange={(e) => handleCategoryChange(e.target.value)}
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                  required
-                >
-                  <option value="Group">Group Tier (Priority 1)</option>
-                  <option value="StateNOB">State-NOB Tier (Priority 2)</option>
-                </select>
+                <p className="block text-sm font-medium text-foreground">Hierarchy Category Tier</p>
+                <p className="h-9 w-full rounded-md border border-input bg-secondary/50 px-3 text-sm leading-9 text-foreground">
+                  {formData.category === "Group" ? "Group Tier (Priority 1)" : "Lead Source Tier (Priority 2)"}
+                </p>
               </div>
 
               {/* Multi-CRM Representatives Selection */}
@@ -705,111 +615,15 @@ export default function CREMgmt() {
                   )}
                 </div>
               ) : (
-                /* StateNOB Tier: Two Checkbox Sections */
-                <div className="space-y-4">
-                  {/* State Section */}
-                  <div>
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <p className="text-sm font-semibold text-foreground">
-                        1. Select State Options <span className="text-destructive">*</span>
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setFormData((prev) => ({ ...prev, selectedKeys: [...stateListWithAny] }))}
-                          className="h-7 rounded-md border border-primary/30 px-2 text-xs font-medium text-primary transition-colors hover:bg-accent hover:text-accent-foreground"
-                        >
-                          Select All
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setFormData((prev) => ({ ...prev, selectedKeys: [] }))}
-                          className="h-7 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                        >
-                          Clear
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 bg-secondary/50 rounded-lg border max-h-40 overflow-y-auto">
-                      {stateListWithAny.map((sOpt) => {
-                        const checked = (formData.selectedKeys || []).includes(sOpt);
-                        return (
-                          <button
-                            key={sOpt}
-                            type="button"
-                            role="checkbox"
-                            aria-checked={checked}
-                            onClick={() => handleKeyToggle(sOpt)}
-                            className={`w-full text-left flex items-center gap-2 p-2 rounded-lg cursor-pointer border text-xs font-semibold transition-all ${
-                              checked
-                                ? "bg-card text-foreground border-primary/40 font-semibold"
-                                : "bg-transparent text-muted-foreground border-transparent hover:bg-card"
-                            }`}
-                          >
-                            {checked ? (
-                              <CheckSquare className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
-                            ) : (
-                              <Square className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
-                            )}
-                            <span className="truncate">{sOpt}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* NOB Section */}
-                  <div>
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <p className="text-sm font-semibold text-foreground">
-                        2. Select NOB Options <span className="text-destructive">*</span> (Multiple NOBs allowed)
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setFormData((prev) => ({ ...prev, selectedNobKeys: [...nobListWithAny] }))}
-                          className="h-7 rounded-md border border-primary/30 px-2 text-xs font-medium text-primary transition-colors hover:bg-accent hover:text-accent-foreground"
-                        >
-                          Select All
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setFormData((prev) => ({ ...prev, selectedNobKeys: [] }))}
-                          className="h-7 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                        >
-                          Clear
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 bg-secondary/50 rounded-lg border max-h-40 overflow-y-auto">
-                      {nobListWithAny.map((nOpt) => {
-                        const checked = (formData.selectedNobKeys || []).includes(nOpt);
-                        return (
-                          <button
-                            key={nOpt}
-                            type="button"
-                            role="checkbox"
-                            aria-checked={checked}
-                            onClick={() => handleNobKeyToggle(nOpt)}
-                            className={`w-full text-left flex items-center gap-2 p-2 rounded-lg cursor-pointer border text-xs font-semibold transition-all ${
-                              checked
-                                ? "bg-card text-foreground border-primary/40 font-semibold"
-                                : "bg-transparent text-muted-foreground border-transparent hover:bg-card"
-                            }`}
-                          >
-                            {checked ? (
-                              <CheckSquare className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
-                            ) : (
-                              <Square className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
-                            )}
-                            <span className="truncate">{nOpt}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                /* Lead Source Tier: fixed rule, only the CRM pool is editable */
+                <div className="space-y-2 rounded-lg border border-info/20 bg-info/10 p-4 text-sm">
+                  <p className="font-semibold text-foreground">
+                    Lead Source: {formData.leadSourceKeys.length > 0 ? formData.leadSourceKeys.join(", ") : OTHER_SOURCES_LABEL}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Used when no Group rule matches. The condition is fixed; only the CRM pool can be changed.
+                    Each Lead Source rule keeps its own round-robin counter.
+                  </p>
                 </div>
               )}
 
@@ -827,8 +641,7 @@ export default function CREMgmt() {
                   className="h-9 px-4 rounded-md bg-primary text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
                   disabled={
                     formData.selectedCrms.length === 0 ||
-                    formData.selectedKeys.length === 0 ||
-                    (formData.category === "StateNOB" && formData.selectedNobKeys.length === 0)
+                    (formData.category === "Group" && formData.selectedKeys.length === 0)
                   }
                 >
                   {modalMode === "add"

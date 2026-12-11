@@ -10,8 +10,9 @@
 //      round-robin (Priority 2) -- same two-priority shape as
 //      scAssignment.js's resolveScAndCreForNewCompany, but re-evaluated at
 //      conversion time against the upgraded sales type.
-//   2. CRM/CRE distribution: Group tier (Priority 1) -> State-NOB tier
-//      (Priority 2, scored match) -> round-robin through the matched
+//   2. CRM/CRE distribution: Group tier (Priority 1) -> Lead Source tier
+//      (Priority 2: MANIQUIP STORE rule, else the "any other / blank source"
+//      rule; separate counters) -> round-robin through the matched
 //      rule's crm_names[]. Only runs if crm_name isn't already set --
 //      which is what makes group-copied CRE (assigned back at company
 //      creation, see scAssignment.js) a no-op here, and "OTHER CLIENTS"
@@ -25,6 +26,9 @@ import supabase from "./supabase";
 import { generateAndAssignClientCode } from "../pages/Master/ClientCodeGen";
 import { isOtherClientsGroup, resolveScByRules } from "./scAssignment";
 import { getStateCodeFromName } from "./gstStateCodes";
+
+// Case/space-insensitive key for matching a Lead Source against rule keys.
+const normalizeLeadSource = (v) => String(v || "").trim().replace(/\s+/g, " ").toLowerCase();
 
 /**
  * @param {string} enquiryNo - "EN-..." or "LD-..." identifier. Everything
@@ -153,8 +157,7 @@ export const syncClientOnOrderConversion = async (enquiryNo, creditTerms = {}) =
 
     // Evaluate rules whenever CRM Name is currently blank/null (even for existing unconverted client_master records)
     if (!assignedCrmName) {
-      const targetState = (existingClient?.state || leadData?.state || enqData?.enquiry_for_state || enqData?.enquiryState || "").trim();
-      const targetNob = (leadData?.nob || enqData?.nob || "").trim();
+      const targetSource = normalizeLeadSource(leadData?.lead_source || enqData?.lead_source);
 
       try {
         const { data: crmRules, error: rulesErr } = await supabase
@@ -163,7 +166,7 @@ export const syncClientOnOrderConversion = async (enquiryNo, creditTerms = {}) =
 
         if (!rulesErr && crmRules && crmRules.length > 0) {
           const groupRules = crmRules.filter((r) => (r.tier || "").trim().toLowerCase() === "group");
-          const stateNobRules = crmRules.filter((r) => (r.tier || "").trim().toLowerCase() !== "group");
+          const sourceRules = crmRules.filter((r) => (r.tier || "").trim().toLowerCase() === "leadsource");
 
           let matchedRule = null;
 
@@ -175,35 +178,15 @@ export const syncClientOnOrderConversion = async (enquiryNo, creditTerms = {}) =
             });
           }
 
-          // Priority 2: State-NOB Tier
+          // Priority 2: Lead Source Tier. A rule that names this source wins;
+          // otherwise the fallback rule (empty lead_source_keys = any other /
+          // blank source). Each rule has its own round-robin counter.
           if (!matchedRule) {
-            const candidates = [];
-            stateNobRules.forEach((r) => {
-              const stateList = Array.isArray(r.state_keys) ? r.state_keys.map((s) => String(s).trim().toLowerCase()) : [];
-              const nobList = Array.isArray(r.nob_keys) ? r.nob_keys.map((n) => String(n).trim().toLowerCase()) : [];
-
-              const stateMatches =
-                stateList.length === 0 ||
-                stateList.includes("any") ||
-                (targetState && stateList.includes(targetState.toLowerCase()));
-
-              const nobMatches =
-                nobList.length === 0 ||
-                nobList.includes("any") ||
-                (targetNob && nobList.includes(targetNob.toLowerCase()));
-
-              if (stateMatches && nobMatches) {
-                let score = 0;
-                if (stateList.length > 0 && !stateList.includes("any") && targetState && stateList.includes(targetState.toLowerCase())) score += 2;
-                if (nobList.length > 0 && !nobList.includes("any") && targetNob && nobList.includes(targetNob.toLowerCase())) score += 1;
-                candidates.push({ rule: r, score });
-              }
-            });
-
-            if (candidates.length > 0) {
-              candidates.sort((a, b) => b.score - a.score);
-              matchedRule = candidates[0].rule;
-            }
+            const keysOf = (r) => (Array.isArray(r.lead_source_keys) ? r.lead_source_keys.map(normalizeLeadSource).filter(Boolean) : []);
+            matchedRule =
+              (targetSource && sourceRules.find((r) => keysOf(r).includes(targetSource))) ||
+              sourceRules.find((r) => keysOf(r).length === 0) ||
+              null;
           }
 
           if (matchedRule) {
