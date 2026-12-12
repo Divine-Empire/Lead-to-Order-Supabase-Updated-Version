@@ -534,7 +534,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
         try {
           const personForContact = { name: newCallTrackerData.salesPersonName, mobile: newCallTrackerData.phoneNumber, email: newCallTrackerData.emailAddress };
           if (!existingClient) {
-            const { data: newClientRow } = await supabase.from("lto_client_master").insert([{
+            const { data: newClientRow, error: clientInsErr } = await supabase.from("lto_client_master").insert([{
               company_name: newCallTrackerData.companyName.trim(),
               company_group_name: newCallTrackerData.groupName || null,
               state: enquiryFormData.enquiryState || null,
@@ -548,6 +548,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
               category: "sales",
               already_in_tracker: `Enquiry Tracker (${assignedEnquiryNo || 'New'})`
             }]).select("uuid").single();
+            if (clientInsErr) throw clientInsErr;
             await syncClientContact(newClientRow?.uuid, personForContact);
           } else {
             await syncClientContact(existingClient.uuid, personForContact);
@@ -573,6 +574,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
           }
         } catch (cmErr) {
           console.error("Error updating client_master tracking status:", cmErr);
+          showNotification("Enquiry saved, but the client could not be added to Client Master: " + (cmErr.message || cmErr), "error");
         }
       }
 
