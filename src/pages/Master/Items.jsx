@@ -701,7 +701,7 @@ function Items() {
               <li className={`rounded-md border px-3 py-2 ${importPlan.errors.length ? "border-destructive/40 bg-destructive/5 text-destructive" : "bg-card"}`}><span className="block text-lg font-semibold">{importPlan.errors.length}</span>rows with problems (not imported)</li>
             </ul>
             <p className="text-muted-foreground">
-              Rows are matched by Item Code. Only values that differ from the database are written; a blank cell clears that value (blank Common Name or GST % keeps the current one). Category and GST % belong to the common item, so they change for its sibling items too. Images are never changed by an import.
+              Rows are matched by Item Code. Only values that differ from the database are written; a blank cell clears that value (blank Common Name or GST % keeps the current one). Category, Purchaser, HSN Code and GST % belong to the common item, so they change for its sibling items too. Images are never changed by an import.
             </p>
             {importPlan.changes.length > 0 && (
               <div>

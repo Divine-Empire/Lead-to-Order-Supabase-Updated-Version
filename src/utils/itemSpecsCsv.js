@@ -2,7 +2,7 @@
 // items are separate rows), with its common item's details on the same row.
 //
 //   S.NO | Item Code | Item Name | Type | Unit | Rate | Reseller Rate |
-//   Technical Spec | Remarks | Video | Common Name | Category | GST %
+//   Technical Spec | Remarks | Video | Common Name | Category | Purchaser | HSN Code | GST %
 //
 // Images are not part of the file: they are managed on the item's own page
 // and an import never touches them.
@@ -12,9 +12,9 @@
 //   - Item Name is changed only when the row was matched by its code;
 //   - item fields: a blank cell clears that value (the export is pre-filled);
 //   - Common Name: links the item to that common (created if new); blank = keep;
-//   - Category / GST %: written to the item's common, shared by its sibling
-//     items -- rows of one common must agree; blank Category clears it, blank
-//     GST % keeps it;
+//   - Category / Purchaser / HSN Code / GST %: written to the item's common, shared by
+//     its sibling items -- rows of one common must agree; a blank Category,
+//     Purchaser or HSN clears it, blank GST % keeps it;
 //   - only rows that differ from the database are sent, through the
 //     lto_import_items RPC (Database/51_item_import_rpc.sql).
 // Columns missing from the file are left as they are.
@@ -78,6 +78,8 @@ const COLS = [
   { key: "video", label: "Video" },
   { key: "common", label: "Common Name" },
   { key: "category", label: "Category" },
+  { key: "purchaser", label: "Purchaser" },
+  { key: "hsn", label: "HSN Code" },
   { key: "gst", label: "GST %" },
 ];
 
@@ -86,7 +88,7 @@ const TYPE_BY_LABEL = Object.fromEntries(ITEM_TYPES.flatMap((t) => [[t.label.toL
 
 const ITEM_SELECT =
   "uuid, item_name, item_code, type, unit, rate, reseller_rate, technical_specs, remarks, video, common_uuid, " +
-  "lto_item_commons(common_item_name, item_category, gst_percent)";
+  "lto_item_commons(common_item_name, item_category, purchaser, hsn_code, gst_percent)";
 
 async function fetchAllItems() {
   const { data, error } = await fetchAllRows(() =>
@@ -97,6 +99,8 @@ async function fetchAllItems() {
     ...it,
     common_name: c?.common_item_name || "",
     item_category: c?.item_category || "",
+    purchaser: c?.purchaser || "",
+    hsn_code: c?.hsn_code || "",
     gst_percent: c?.gst_percent ?? null,
   }));
 }
@@ -112,7 +116,7 @@ export async function buildTemplateCsv() {
     const cells = [
       i + 1, it.item_code || "", it.item_name || "", TYPE_LABEL[it.type] || "Basic", it.unit || "",
       it.rate ?? "", it.reseller_rate ?? "", it.technical_specs || "", it.remarks || "", it.video || "",
-      it.common_name, it.item_category, it.gst_percent ?? "",
+      it.common_name, it.item_category, it.purchaser, it.hsn_code, it.gst_percent ?? "",
     ];
     lines.push(cells.map(escapeCell).join(","));
   });
@@ -171,7 +175,7 @@ export async function analyzeImport(text) {
   const errors = [];
   const changes = [];
   const newCommons = new Map(); // norm -> display name
-  const commonValues = new Map(); // norm(common) -> { category, gst, line }
+  const commonValues = new Map(); // norm(common) -> { category, purchaser, hsn, gst, line }
   const claimedNames = new Map(); // norm(new item name) -> uuid
   const seen = new Set();
   let unchanged = 0;
@@ -207,6 +211,7 @@ export async function analyzeImport(text) {
       rate: item.rate ?? null, reseller_rate: item.reseller_rate ?? null, technical_specs: item.technical_specs || null,
       remarks: item.remarks || null, video: item.video || null, common_name: item.common_name || null,
       item_category: item.item_category || null, set_category: false, gst_percent: null,
+      purchaser: item.purchaser || null, set_purchaser: false, hsn_code: item.hsn_code || null, set_hsn: false,
     };
     const what = [];
     let bad = null;
@@ -255,7 +260,6 @@ export async function analyzeImport(text) {
       }
       commonKey = norm(commonCell);
     }
-    const catCell = cell("category");
     const gstCell = cell("gst");
     let gst = { value: null };
     if (!bad && gstCell !== undefined) {
@@ -264,22 +268,29 @@ export async function analyzeImport(text) {
     }
     if (!bad && commonKey) {
       const prev = commonValues.get(commonKey);
-      const cat = catCell === undefined ? undefined : blankToNull(catCell);
-      if (prev && cat !== undefined && prev.category !== undefined && !sameText(prev.category, cat)) {
-        bad = `Category "${cat || ""}" differs from line ${prev.line} for the same common item`;
-      } else if (prev && gst.value !== null && prev.gst !== null && !sameNum(prev.gst, gst.value)) {
+      const sameCommon = norm(item.common_name) === commonKey;
+      const fields = {}; // text fields of the common: category / purchaser / hsn (undefined = column not in file)
+      for (const [k, label] of [["category", "Category"], ["purchaser", "Purchaser"], ["hsn", "HSN Code"]]) {
+        const c = cell(k);
+        fields[k] = c === undefined ? undefined : blankToNull(c);
+        if (!bad && prev && fields[k] !== undefined && prev[k] !== undefined && !sameText(prev[k], fields[k])) {
+          bad = `${label} "${fields[k] || ""}" differs from line ${prev.line} for the same common item`;
+        }
+      }
+      if (!bad && prev && gst.value !== null && prev.gst !== null && !sameNum(prev.gst, gst.value)) {
         bad = `GST % ${gst.value} differs from line ${prev.line} for the same common item`;
-      } else {
+      }
+      if (!bad) {
         commonValues.set(commonKey, {
-          category: cat !== undefined ? cat : prev?.category,
+          ...Object.fromEntries(Object.keys(fields).map((k) => [k, fields[k] !== undefined ? fields[k] : prev?.[k]])),
           gst: gst.value !== null ? gst.value : prev?.gst ?? null,
           line: prev?.line ?? line,
         });
-        const sameCommon = norm(item.common_name) === commonKey;
-        if (cat !== undefined) {
-          next.item_category = cat;
-          next.set_category = true;
-          if (!sameCommon || !sameText(cat, item.item_category)) what.push("category");
+        for (const [k, field, setFlag, label] of [["category", "item_category", "set_category", "category"], ["purchaser", "purchaser", "set_purchaser", "purchaser"], ["hsn", "hsn_code", "set_hsn", "HSN"]]) {
+          if (fields[k] === undefined) continue;
+          next[field] = fields[k];
+          next[setFlag] = true;
+          if (!sameCommon || !sameText(fields[k], item[field])) what.push(label);
         }
         if (gst.value !== null) {
           next.gst_percent = gst.value;
