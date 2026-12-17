@@ -24,6 +24,9 @@ export const ITEM_UNITS = ["Nos", "Kg", "Roll", "Rmt", "Ltr", "Bag", "Pair", "Se
 export const ITEM_MEDIA_BUCKET = "lto-items-master";
 export const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 export const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+// Bulk "Update Details > Images": its own bucket (Database/75), 2 MB per image.
+export const ITEM_BULK_BUCKET = "lto-items-bulk";
+export const BULK_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 
 export const isHttpUrl = (v) => /^https?:\/\/\S+$/i.test(String(v || "").trim());
 
@@ -127,10 +130,10 @@ export async function saveItemV2({ uuid, item, common, updatedBy }) {
 
 // ---- Images ----------------------------------------------------------------
 
-export const validateImageFile = (file) => {
+export const validateImageFile = (file, maxBytes = IMAGE_MAX_BYTES) => {
   if (!file) return "No file selected.";
   if (!IMAGE_TYPES.includes(file.type)) return "Only JPG, PNG or WebP images are allowed.";
-  if (file.size > IMAGE_MAX_BYTES) return "Image must be 5 MB or smaller.";
+  if (file.size > maxBytes) return `Image must be ${maxBytes / 1024 / 1024} MB or smaller.`;
   return null;
 };
 
@@ -148,13 +151,32 @@ export async function uploadItemImage(itemUuid, type, file) {
   return supabase.storage.from(ITEM_MEDIA_BUCKET).getPublicUrl(path).data.publicUrl;
 }
 
-// Removes images that belong to our bucket (ignores external links).
+// Bulk update, one item: compress, upload to the bulk bucket under items/<uuid>/, point the item at it,
+// then delete the image it had before (every image is owned by one item, so that is safe).
+export async function setItemImage(item, file, updatedBy) {
+  const compressed = await compressImageFile(file, { maxDimension: 1600, quality: 0.8 });
+  const ext = compressed.type === "image/png" ? "png" : compressed.type === "image/webp" ? "webp" : "jpg";
+  const path = `items/${item.uuid}/bulk-${Date.now()}.${ext}`;
+  const up = await supabase.storage.from(ITEM_BULK_BUCKET).upload(path, compressed, { contentType: compressed.type, upsert: false });
+  if (up.error) throw up.error;
+  const img = supabase.storage.from(ITEM_BULK_BUCKET).getPublicUrl(path).data.publicUrl;
+  const { error } = await supabase.from("lto_items").update({ img, updated_at: new Date().toISOString(), updated_by: updatedBy || null }).eq("uuid", item.uuid);
+  if (error) {
+    await supabase.storage.from(ITEM_BULK_BUCKET).remove([path]); // don't leave an unused file behind
+    throw error;
+  }
+  await removeItemImages([item.img]);
+}
+
+// Removes images that belong to our buckets (ignores external links).
 export async function removeItemImages(urls) {
-  const marker = `/storage/v1/object/public/${ITEM_MEDIA_BUCKET}/`;
-  const paths = (urls || [])
-    .filter((u) => u && u.includes(marker))
-    .map((u) => decodeURIComponent(u.split(marker)[1].split("?")[0]));
-  if (paths.length === 0) return;
-  const { error } = await supabase.storage.from(ITEM_MEDIA_BUCKET).remove(paths);
-  if (error) console.error("Could not remove old item images:", error);
+  for (const bucket of [ITEM_MEDIA_BUCKET, ITEM_BULK_BUCKET]) {
+    const marker = `/storage/v1/object/public/${bucket}/`;
+    const paths = (urls || [])
+      .filter((u) => u && u.includes(marker))
+      .map((u) => decodeURIComponent(u.split(marker)[1].split("?")[0]));
+    if (paths.length === 0) continue;
+    const { error } = await supabase.storage.from(bucket).remove(paths);
+    if (error) console.error("Could not remove old item images:", error);
+  }
 }
