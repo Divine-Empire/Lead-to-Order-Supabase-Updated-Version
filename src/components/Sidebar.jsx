@@ -1,6 +1,6 @@
 import { Link, useLocation } from "react-router-dom"
 import { HomeIcon, UsersIcon, PhoneCallIcon, BarChartIcon, FileTextIcon, ShieldIcon, LogoutIcon, DatabaseIcon, SettingsIcon } from "./Icons"
-import { useContext, useState, useEffect } from "react"
+import { useContext, useState, useEffect, useRef } from "react"
 import { ChevronsLeft, ChevronsRight, MapPin, X, ClipboardList, Users, CalendarDays } from "lucide-react"
 import { AuthContext } from "../App"
 import supabase from "../utils/supabase"
@@ -112,14 +112,29 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
         try { return localStorage.getItem("sidebarCollapsed") === "1" } catch { return false }
     });
     const toggleCollapsed = () => {
+        clearTimeout(peekTimer.current);
+        setPeek(false);
         setCollapsed((prev) => {
             const next = !prev;
             try { localStorage.setItem("sidebarCollapsed", next ? "1" : "0") } catch { /* storage unavailable */ }
             return next;
         });
     };
-    const hideWhenCollapsed = collapsed ? "md:hidden" : "";
-    const centerWhenCollapsed = collapsed ? "md:justify-center md:px-0" : "";
+    // Collapsed rail opens over the page while the pointer (or keyboard focus) is
+    // on it, with a short delay each way so a stray pass of the mouse doesn't
+    // flash it open. Only for real hover devices; on touch the toggle button
+    // pins it open as before.
+    const [peek, setPeek] = useState(false);
+    const peekTimer = useRef(null);
+    const setPeekSoon = (value, delay) => {
+        clearTimeout(peekTimer.current);
+        peekTimer.current = setTimeout(() => setPeek(value), delay);
+    };
+    useEffect(() => () => clearTimeout(peekTimer.current), []);
+    const canHover = () => window.matchMedia("(hover: hover) and (min-width: 768px)").matches;
+    const rail = collapsed && !peek; // what is actually drawn: icons only
+    const hideWhenCollapsed = rail ? "md:hidden" : "";
+    const centerWhenCollapsed = rail ? "md:justify-center md:px-0" : "";
 
     useEffect(() => {
         if (location.pathname.startsWith("/master")) {
@@ -184,9 +199,15 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
                 />
             )}
 
+            {/* On desktop the wrapper keeps the rail's 56px in the layout while the aside floats open over the page. */}
+            <div className={`md:relative md:shrink-0 md:transition-[width] md:duration-300 motion-reduce:transition-none ${collapsed ? "md:w-14" : "md:w-56 2xl:w-60"}`}>
             <aside
                 aria-label="Sidebar"
-                className={`fixed inset-y-0 left-0 z-50 flex w-56 shrink-0 transform flex-col border-r bg-card transition-[transform,width] duration-300 ease-in-out md:static md:inset-auto md:translate-x-0 ${collapsed ? "md:w-14 2xl:w-14" : "2xl:w-60"} ${mobileMenuOpen ? "translate-x-0" : "-translate-x-full"}`}
+                onMouseEnter={() => { if (collapsed && canHover()) setPeekSoon(true, 120); }}
+                onMouseLeave={() => { if (collapsed) setPeekSoon(false, 250); }}
+                onFocus={() => { if (collapsed && canHover()) { clearTimeout(peekTimer.current); setPeek(true); } }}
+                onBlur={(e) => { if (collapsed && !e.currentTarget.contains(e.relatedTarget)) setPeekSoon(false, 0); }}
+                className={`fixed inset-y-0 left-0 z-50 flex w-56 shrink-0 transform flex-col border-r bg-card transition-[transform,width,box-shadow] duration-300 ease-in-out motion-reduce:transition-none md:inset-auto md:translate-x-0 md:absolute md:inset-y-0 md:left-0 md:overflow-hidden ${collapsed ? (peek ? "md:w-60 md:shadow-xl" : "md:w-14") : "md:w-56 2xl:w-60"} ${mobileMenuOpen ? "translate-x-0" : "-translate-x-full"}`}
             >
                 <div className={`flex shrink-0 items-center justify-between border-b border-[#eaf0f5] p-4 ${centerWhenCollapsed}`}>
                     <Link to="/" className="flex min-w-0 items-center gap-3" onClick={() => setMobileMenuOpen(false)}>
@@ -217,10 +238,10 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
                                         type="button"
                                         onClick={() => {
                                             // The rail has no room for sub-items: expand it first.
-                                            if (collapsed) { toggleCollapsed(); setMasterExpanded(true); return; }
+                                            if (rail) { toggleCollapsed(); setMasterExpanded(true); return; }
                                             setMasterExpanded((prev) => !prev);
                                         }}
-                                        title={collapsed ? item.label : undefined}
+                                        title={rail ? item.label : undefined}
                                         aria-expanded={masterExpanded}
                                         className={`group flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm transition-colors duration-150 ${centerWhenCollapsed} ${
                                             isMasterActive
@@ -249,7 +270,7 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
                                         </svg>
                                     </button>
 
-                                    {masterExpanded && !collapsed && (
+                                    {masterExpanded && !rail && (
                                         <div className="ml-4 mt-0.5 flex flex-col gap-0.5 border-l border-border pl-2">
                                             {visibleMasterSubStages.map((sub) => {
                                                 const isSubActive = location.pathname === sub.href || 
@@ -294,7 +315,7 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
                                 to={item.href}
                                 onClick={() => setMobileMenuOpen(false)}
                                 aria-current={active ? "page" : undefined}
-                                title={collapsed ? item.label : undefined}
+                                title={rail ? item.label : undefined}
                                 className={`group flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm transition-colors duration-150 ${centerWhenCollapsed} ${
                                     active
                                         ? "bg-[#f0f6fc] font-semibold text-[#1b5e98]"
@@ -322,17 +343,17 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
                     <button
                         type="button"
                         onClick={toggleCollapsed}
-                        aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+                        aria-label={collapsed ? "Keep sidebar open" : "Collapse sidebar"}
                         aria-expanded={!collapsed}
-                        title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+                        title={collapsed ? "Keep sidebar open" : "Collapse sidebar"}
                         className={`hidden h-9 w-full items-center gap-3 rounded-md px-3 text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground md:flex ${centerWhenCollapsed}`}
                     >
                         {collapsed ? <ChevronsRight className="h-4 w-4 shrink-0" /> : <ChevronsLeft className="h-4 w-4 shrink-0" />}
-                        <span className={hideWhenCollapsed}>Collapse</span>
+                        <span className={hideWhenCollapsed}>{collapsed ? "Keep open" : "Collapse"}</span>
                     </button>
                     <button
                         onClick={logout}
-                        title={collapsed ? "Log out" : undefined}
+                        title={rail ? "Log out" : undefined}
                         className={`flex h-9 w-full items-center gap-3 rounded-md px-3 text-sm text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive ${centerWhenCollapsed}`}
                     >
                         <LogoutIcon className="h-4 w-4 shrink-0" />
@@ -340,6 +361,7 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
                     </button>
                 </div>
             </aside>
+            </div>
         </>
     )
 }
