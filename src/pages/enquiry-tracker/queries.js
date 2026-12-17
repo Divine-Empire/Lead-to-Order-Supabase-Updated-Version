@@ -137,7 +137,8 @@ async function attachLatestQuotations(rows) {
   const { data: quotations, error: qErr } = await supabase
     .from("lto_make_quotations")
     .select("id, quotation_no, enquiry_reference_no, grand_total, pdf_url, created_at")
-    .in("enquiry_reference_no", refs);
+    .in("enquiry_reference_no", refs)
+    .eq("quotation_type", "normal"); // series quotations not shown here yet
   if (qErr || !quotations || quotations.length === 0) return rows;
 
   const latestByRef = new Map();

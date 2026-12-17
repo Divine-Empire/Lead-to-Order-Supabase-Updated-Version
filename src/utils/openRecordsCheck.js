@@ -73,7 +73,7 @@ export async function fetchOpenRecordsForCompany(companyName) {
     inChunks(leadIds, (ids) => supabase.from("lto_leads").select("id, created_at").in("id", ids)),
     inChunks(enquiryIds, (ids) => supabase.from("lto_enquiry_tracker").select("enquiry_id, created_at").in("enquiry_id", ids).order("created_at", { ascending: false })),
     inChunks(leadIds, (ids) => supabase.from("lto_enquiry_tracker_for_leads").select("lead_id, created_at").in("lead_id", ids).order("created_at", { ascending: false })),
-    inChunks(numberVariants, (nos) => supabase.from("lto_make_quotations").select("id, quotation_no, reference_name, enquiry_reference_no, created_at").in("enquiry_reference_no", nos).order("created_at", { ascending: false })),
+    inChunks(numberVariants, (nos) => supabase.from("lto_make_quotations").select("id, quotation_no, reference_name, enquiry_reference_no, created_at").in("enquiry_reference_no", nos).eq("quotation_type", "normal").order("created_at", { ascending: false })),
     inChunks(enquiryIds, (ids) => supabase.from("lto_enquiry_items").select("enquiry_id, item_name, quantity").in("enquiry_id", ids)),
     inChunks(leadIds, (ids) => supabase.from("lto_lead_items").select("lead_id, item_name, quantity").in("lead_id", ids)),
   ]);

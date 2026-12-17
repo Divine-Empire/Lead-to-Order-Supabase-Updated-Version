@@ -47,7 +47,8 @@ async function attachQuotations(records) {
         const { data } = await supabase
             .from("lto_make_quotations")
             .select("id, quotation_no, enquiry_reference_no, grand_total, pdf_url, created_at")
-            .in("enquiry_reference_no", chunk);
+            .in("enquiry_reference_no", chunk)
+            .eq("quotation_type", "normal"); // series quotations not counted here yet
         if (data && data.length > 0) allQuotes.push(...data);
     }
 

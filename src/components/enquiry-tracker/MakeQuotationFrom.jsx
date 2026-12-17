@@ -46,6 +46,7 @@ function MakeQuotationForm({ enquiryNo, formData, onFieldChange }) {
           .from("lto_make_quotations")
           .select("quotation_no, grand_total, pdf_url, created_at")
           .eq("enquiry_reference_no", enquiryNo)
+          .eq("quotation_type", "normal") // series quotations stay out of this list for now
           .order("created_at", { ascending: true });
 
         if (error) throw error;

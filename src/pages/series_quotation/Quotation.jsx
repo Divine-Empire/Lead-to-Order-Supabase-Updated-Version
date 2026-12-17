@@ -15,6 +15,7 @@ import { notifyReferenceNameChanged } from "../../utils/quotationWhatsapp";
 import { loadQuotationDataByNumber } from "../../utils/quotationDataLoader";
 import { putPackagingAndFreightLast } from "../../utils/quotationItemsOrder";
 import ModalAlert from "../../components/ModalAlert";
+import { useQuotationDraft } from "../../utils/useQuotationDraft";
 import LoadingSpinner from "../../components/LoadingSpinner";
 import { toItemRows, mergeSavedSeriesRows, visibleItems, computeSeriesSummary, isFinalization, MODE_COMPARISON, MODE_FINALIZATION } from "./series-utils";
 import PdfColumnPicker from "./PdfColumnPicker";
@@ -146,6 +147,23 @@ function Quotation() {
     handleSpecialDiscountChange(discount);
   };
 
+  // Unsaved-form draft (localStorage, 24 h): restored on request, cleared once saved.
+  const draft = useQuotationDraft({
+    kind: "series",
+    enabled: !isViewMode,
+    snapshot: { quotationData, specialDiscount, selectedReferences, hiddenColumns, isRevising, selectedQuotation },
+    hasContent: Boolean(quotationData.consigneeName || quotationData.preparedBy || (quotationData.items || []).some((it) => it && (it.name || it.code))),
+    onResume: (d) => {
+      setQuotationData((prev) => ({ ...d.quotationData, quotationNo: d.isRevising ? d.quotationData.quotationNo : prev.quotationNo }));
+      setSpecialDiscount(d.specialDiscount || 0);
+      handleSpecialDiscountChange(d.specialDiscount || 0);
+      setSelectedReferences(d.selectedReferences || []);
+      setHiddenColumns(d.hiddenColumns || DEFAULT_HIDDEN_COLUMNS);
+      setIsRevising(Boolean(d.isRevising));
+      setSelectedQuotation(d.selectedQuotation || "");
+    },
+  });
+
   // Fetch quotations from Supabase with search and pagination
   const fetchExistingQuotations = useCallback(async (search = "", currentOffset = 0, append = false) => {
     try {
@@ -159,7 +177,8 @@ function Quotation() {
 
       let query = supabase
         .from("lto_make_quotations")
-        .select("quotation_no");
+        .select("quotation_no")
+        .eq("quotation_type", "series");
 
       if (search) {
         query = query.ilike("quotation_no", `%${search}%`);
@@ -272,6 +291,7 @@ function Quotation() {
       try {
         const nextQuotationNumber = await getNextQuotationNumber();
         resetQuotationData(nextQuotationNumber);
+        draft.clear();
         setSpecialDiscount(0);
         setSelectedReferences([]);
         setPdfUrl("");
@@ -431,14 +451,7 @@ function Quotation() {
     }
   };
 
-  // Saving is paused for now -- this page only previews and generates PDFs.
-  const SAVING_ENABLED = false;
-
   const handleSaveQuotation = async () => {
-    if (!SAVING_ENABLED) {
-      showPopup("warning", "Saving is turned off", "Saving is turned off in Series Quotation for now. Use Preview or Generate PDF.");
-      return;
-    }
     if (!quotationData.consigneeName) {
       showPopup("warning", "Company name missing", "Please select a company name.");
       return;
@@ -598,6 +611,7 @@ function Quotation() {
           special_offer: specialOffersString || null,
           grand_total: parseFloat(finalGrandTotal) || 0,
           quotation_mode: finalization ? MODE_FINALIZATION : MODE_COMPARISON,
+          quotation_type: "series",
         };
 
         const { data, error } = await supabase
@@ -725,6 +739,9 @@ function Quotation() {
       } else {
         showPopup("warning", "Quotation saved, PDF missing", `Quotation ${authoritativeQuotationNo} was saved, but its PDF could not be uploaded.`);
       }
+
+      // Saved: the draft is no longer needed
+      draft.clear();
 
       // Reset form for new quotation
       const nextQuotationNumber = await getNextQuotationNumber();
@@ -867,8 +884,7 @@ function Quotation() {
           <button
             className="bg-primary hover:opacity-90 text-white px-4 py-2 rounded-md flex items-center disabled:opacity-50 disabled:cursor-not-allowed"
             onClick={handleSaveQuotation}
-            disabled={!SAVING_ENABLED || isSubmitting || isGenerating}
-            title={SAVING_ENABLED ? undefined : "Saving is turned off in Series Quotation for now"}
+            disabled={isSubmitting || isGenerating}
           >
             {isSubmitting ? (
               <>
@@ -908,6 +924,15 @@ function Quotation() {
         <LoadingSpinner fullPage message="Saving quotation and generating its PDF. Please don't close or refresh this page." />
       )}
 
+      <ModalAlert
+        isOpen={Boolean(draft.pending)}
+        type="confirm"
+        title="Resume unsaved quotation?"
+        message={`An unsaved quotation${draft.pending?.data?.quotationData?.consigneeName ? " for " + draft.pending.data.quotationData.consigneeName : ""} was found (saved ${draft.pending ? new Date(draft.pending.savedAt).toLocaleString("en-GB") : ""}).`}
+        confirmText="Resume draft"
+        onConfirm={draft.resume}
+        onClose={draft.discard}
+      />
       <ModalAlert
         isOpen={Boolean(popup)}
         type={popup?.type}

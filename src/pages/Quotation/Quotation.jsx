@@ -10,6 +10,7 @@ import QuotationPreview from "./quotation-preview";
 import { generatePDFFromData } from "./pdf-generator";
 import { getNextQuotationNumber, isQuotationNoTaken, insertQuotationWithFreshNumber } from "./quotation-service";
 import ModalAlert from "../../components/ModalAlert";
+import { useQuotationDraft } from "../../utils/useQuotationDraft";
 import LoadingSpinner from "../../components/LoadingSpinner";
 import { useQuotationData } from "./use-quotation-data";
 import supabase from "../../utils/supabase";
@@ -134,6 +135,23 @@ function Quotation() {
     handleSpecialDiscountChange(discount);
   };
 
+  // Unsaved-form draft (localStorage, 24 h): restored on request, cleared once saved.
+  const draft = useQuotationDraft({
+    kind: "normal",
+    enabled: !isViewMode,
+    snapshot: { quotationData, specialDiscount, selectedReferences, hiddenColumns, isRevising, selectedQuotation },
+    hasContent: Boolean(quotationData.consigneeName || quotationData.preparedBy || (quotationData.items || []).some((it) => it && (it.name || it.code))),
+    onResume: (d) => {
+      setQuotationData((prev) => ({ ...d.quotationData, quotationNo: d.isRevising ? d.quotationData.quotationNo : prev.quotationNo }));
+      setSpecialDiscount(d.specialDiscount || 0);
+      handleSpecialDiscountChange(d.specialDiscount || 0);
+      setSelectedReferences(d.selectedReferences || []);
+      setHiddenColumns(d.hiddenColumns || DEFAULT_HIDDEN_COLUMNS);
+      setIsRevising(Boolean(d.isRevising));
+      setSelectedQuotation(d.selectedQuotation || "");
+    },
+  });
+
   // Fetch quotations from Supabase with search and pagination
   const fetchExistingQuotations = useCallback(async (search = "", currentOffset = 0, append = false) => {
     try {
@@ -147,7 +165,8 @@ function Quotation() {
 
       let query = supabase
         .from("lto_make_quotations")
-        .select("quotation_no");
+        .select("quotation_no")
+        .eq("quotation_type", "normal");
 
       if (search) {
         query = query.ilike("quotation_no", `%${search}%`);
@@ -304,6 +323,7 @@ function Quotation() {
       try {
         const nextQuotationNumber = await getNextQuotationNumber();
         resetQuotationData(nextQuotationNumber);
+        draft.clear();
         setSpecialDiscount(0);
         setSelectedReferences([]);
         setPdfUrl("");
@@ -734,6 +754,10 @@ function Quotation() {
         }));
       }
 
+      // Saved: the draft is no longer needed -- except when the line items did
+      // not save, so the user can still re-create the quotation from it.
+      if (!itemsProblem) draft.clear();
+
       // Reset form for new quotation. If the next number can't be read right
       // now it is left empty and picked at submit time (never a made-up one).
       let nextQuotationNumber = "";
@@ -924,6 +948,15 @@ function Quotation() {
         <LoadingSpinner fullPage message="Saving quotation and generating its PDF. Please don't close or refresh this page." />
       )}
 
+      <ModalAlert
+        isOpen={Boolean(draft.pending)}
+        type="confirm"
+        title="Resume unsaved quotation?"
+        message={`An unsaved quotation${draft.pending?.data?.quotationData?.consigneeName ? " for " + draft.pending.data.quotationData.consigneeName : ""} was found (saved ${draft.pending ? new Date(draft.pending.savedAt).toLocaleString("en-GB") : ""}).`}
+        confirmText="Resume draft"
+        onConfirm={draft.resume}
+        onClose={draft.discard}
+      />
       <ModalAlert
         isOpen={Boolean(popup)}
         type={popup?.type}
