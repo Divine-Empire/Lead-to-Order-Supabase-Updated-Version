@@ -71,70 +71,15 @@ export const getNextQuotationNumber = async (prefix = "NBD") => {
     const financialYear = getCurrentFinancialYear();
     const yearPrefix = `${prefix}-${financialYear.start}-${financialYear.end}`;
 
-    // Fetch ALL quotations matching the prefix and current year -- an
-    // unbounded select() gets silently capped at 1000 rows by PostgREST, so
-    // once a prefix/year combination passes 1000 quotations (CRR-26-27 hit
-    // 1995), the un-paginated version of this query only ever saw a subset
-    // and computed a stale max, handing back a quotation_no that already
-    // existed (e.g. returning "CRR-26-27-1760" as "next" when the true max
-    // was already 1765) -- every save then failed on the unique constraint
-    // and the handful of +1 retries in Quotation.jsx couldn't close a gap
-    // that size. Paging through all matches keeps this correct regardless
-    // of how many quotations a given prefix/year accumulates.
-    let data = [];
-    let from = 0;
-    const step = 1000;
-    let fetchMore = true;
-
-    while (fetchMore) {
-      const { data: page, error } = await supabase
-        .from("lto_make_quotations")
-        .select("quotation_no")
-        .like("quotation_no", `${yearPrefix}-%`)
-        .range(from, from + step - 1);
-
-      if (error) {
-        // Never fall back to a made-up "-001": it already exists, so the form
-        // would end up holding a number that can't be saved. Callers keep
-        // their current number / stop with a clear message instead.
-        console.error("Error fetching latest quotations:", error);
-        throw new Error("Could not read the latest quotation numbers: " + error.message);
-      }
-
-      if (page && page.length > 0) {
-        data = data.concat(page);
-        from += step;
-        if (page.length < step) fetchMore = false;
-      } else {
-        fetchMore = false;
-      }
+    // Computed in the DB (lto_next_quotation_no): the highest serial of every
+    // "<prefix>-%" number plus one. Never falls back to a made-up "-001": it
+    // already exists, so callers keep their number / stop with a clear message.
+    const { data, error } = await supabase.rpc("lto_next_quotation_no", { p_year_prefix: yearPrefix });
+    if (error || !data) {
+      console.error("Error fetching latest quotations:", error);
+      throw new Error("Could not read the latest quotation numbers: " + (error?.message || "empty result"));
     }
-
-    let maxNumber = 0; // Default to 0 if no records found
-
-    if (data && data.length > 0) {
-
-      data.forEach((item) => {
-        const quotationNo = item.quotation_no || item.Quotation_No;
-        if (!quotationNo) return;
-        const parts = quotationNo.split("-");
-
-        // The serial number should be the 4th part (index 3)
-        // Format: NBD-25-26-001 -> ["NBD", "25", "26", "001"]
-        // Format: NBD-25-26-001-01 (Revision) -> ["NBD", "25", "26", "001", "01"]
-        if (parts.length >= 4) {
-          const serialPart = parts[3];
-          const serialNumber = parseInt(serialPart, 10);
-          if (!isNaN(serialNumber) && serialNumber > maxNumber) {
-            maxNumber = serialNumber;
-          }
-        }
-      });
-    }
-
-    const nextNumber = (maxNumber + 1).toString().padStart(3, "0");
-    const result = `${yearPrefix}-${nextNumber}`;
-    return result;
+    return data;
 
   } catch (error) {
     console.error("Error generating quotation number:", error);

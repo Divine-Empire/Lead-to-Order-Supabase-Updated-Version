@@ -12,6 +12,7 @@ import SpecialOfferSection from "./special-offer-section";
 import { getCompanyPrefix, getNextQuotationNumber, isValidSalesTypePrefix, syncClientMasterSalesType } from "./quotation-service";
 import { getStateCodeFromName } from "../../utils/gstStateCodes";
 import supabase from "../../utils/supabase";
+import { fetchRelevantClients } from "../../utils/fetchRelevantClients";
 import { CONTACTS_EMBED, pickPrimary } from "../../utils/clientContacts";
 import { fetchItemsByNames, rateForNob } from "../../utils/itemSearch";
 
@@ -88,35 +89,7 @@ const QuotationForm = ({
       }
 
       // ── 2. Fetch consignee companies from client_master table in chunks ────────
-      let clientMasterData = [];
-      try {
-        let from = 0;
-        const step = 500;
-        let fetchMore = true;
-
-        while (fetchMore) {
-          const { data, error } = await supabase
-            .from("lto_client_master")
-            .select(`company_name, billing_address, state, gst_number, state_code, ${CONTACTS_EMBED}`)
-            .eq("isRelevant", true)
-            .range(from, from + step - 1);
-
-          if (error) {
-            console.error("Error fetching client_master chunk:", error);
-            break;
-          }
-
-          if (data && data.length > 0) {
-            clientMasterData = [...clientMasterData, ...data];
-            from += step;
-            if (data.length < step) fetchMore = false;
-          } else {
-            fetchMore = false;
-          }
-        }
-      } catch (err) {
-        console.error("Client master fetch exception:", err);
-      }
+      const clientMasterData = await fetchRelevantClients(`company_name, billing_address, state, gst_number, state_code, ${CONTACTS_EMBED}`);
 
       // ── 3. Items are no longer pre-loaded: the items table searches the DB
       //       (lto_search_items, limit 50) as the user types -- see ItemSearchMenu.

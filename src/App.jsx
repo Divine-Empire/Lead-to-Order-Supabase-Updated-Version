@@ -104,6 +104,7 @@ function App() {
     logoutRef.current?.("Your session is no longer valid. Please log in again.")
   }
   const logoutRef = useRef(null)
+  const lastSessionCheckRef = useRef(0) // focus + visibilitychange fire together: one app_session per 5 s
 
   // Check if user is already logged in and fetch latest alternate_access from database
   useEffect(() => {
@@ -133,6 +134,7 @@ function App() {
           return
         }
         try {
+          lastSessionCheckRef.current = Date.now()
           const { data, error } = await supabase.rpc('app_session', { p_system: 'lto', p_login_id: parsedUser.loginId })
           if (error) {
             console.error("Error checking session:", error)
@@ -166,6 +168,8 @@ function App() {
     const verifySession = async () => {
       const loginId = currentUserRef.current?.loginId
       if (!loginId) return
+      if (Date.now() - lastSessionCheckRef.current < 5000) return
+      lastSessionCheckRef.current = Date.now()
       try {
         const { data, error } = await supabase.rpc('app_session', { p_system: 'lto', p_login_id: loginId })
         if (error) return // network / server problem: keep the session

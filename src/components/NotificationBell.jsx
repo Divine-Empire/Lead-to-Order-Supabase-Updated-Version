@@ -98,6 +98,7 @@ export default function NotificationBell() {
   const [busyId, setBusyId] = useState(null);
   const wrapRef = useRef(null);
   const requestRef = useRef(0);
+  const lastRefreshRef = useRef(0);
 
   const names = getUsernamesToFilter();
   const namesKey = names.join("|");
@@ -116,9 +117,15 @@ export default function NotificationBell() {
   }, [currentUser, admin, namesKey]);
 
   // Load on mount / page change, then every minute and when the tab regains focus.
+  // Focus + visibilitychange (+ a StrictMode remount) fire together: one fetch per 5 s is enough.
   useEffect(() => {
-    refresh();
-    const onFocus = () => { if (document.visibilityState !== "hidden") refresh(); };
+    const refreshOnce = () => {
+      if (Date.now() - lastRefreshRef.current < 5000) return;
+      lastRefreshRef.current = Date.now();
+      refresh();
+    };
+    refreshOnce();
+    const onFocus = () => { if (document.visibilityState !== "hidden") refreshOnce(); };
     const timer = setInterval(onFocus, POLL_MS);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
