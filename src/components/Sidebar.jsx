@@ -135,6 +135,13 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
     const rail = collapsed && !peek; // what is actually drawn: icons only
     const hideWhenCollapsed = rail ? "md:hidden" : "";
     const centerWhenCollapsed = rail ? "md:justify-center md:px-0" : "";
+    // Row style shared with OTP's sidebar: 36px rows, soft accent fill + lime bar on the active one.
+    const navItemClass = (active) =>
+        `group relative flex h-9 w-full shrink-0 items-center justify-between gap-3 rounded-md px-3 text-sm transition-colors ${centerWhenCollapsed} ${
+            active
+                ? "bg-accent font-medium text-foreground before:absolute before:bottom-1.5 before:left-0 before:top-1.5 before:w-0.5 before:rounded-full before:bg-brand-lime"
+                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+        }`;
 
     useEffect(() => {
         if (location.pathname.startsWith("/master")) {
@@ -200,21 +207,21 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
             )}
 
             {/* On desktop the wrapper keeps the rail's 56px in the layout while the aside floats open over the page. */}
-            <div className={`md:relative md:shrink-0 md:transition-[width] md:duration-300 motion-reduce:transition-none ${collapsed ? "md:w-14" : "md:w-56 2xl:w-60"}`}>
+            <div className={`md:relative md:shrink-0 md:transition-[width] md:duration-300 motion-reduce:transition-none ${collapsed ? "md:w-14" : "md:w-64"}`}>
             <aside
                 aria-label="Sidebar"
                 onMouseEnter={() => { if (collapsed && canHover()) setPeekSoon(true, 120); }}
                 onMouseLeave={() => { if (collapsed) setPeekSoon(false, 250); }}
                 onFocus={() => { if (collapsed && canHover()) { clearTimeout(peekTimer.current); setPeek(true); } }}
                 onBlur={(e) => { if (collapsed && !e.currentTarget.contains(e.relatedTarget)) setPeekSoon(false, 0); }}
-                className={`fixed inset-y-0 left-0 z-50 flex w-56 shrink-0 transform flex-col border-r bg-card transition-[transform,width,box-shadow] duration-300 ease-in-out motion-reduce:transition-none md:inset-auto md:translate-x-0 md:absolute md:inset-y-0 md:left-0 md:overflow-hidden ${collapsed ? (peek ? "md:w-60 md:shadow-xl" : "md:w-14") : "md:w-56 2xl:w-60"} ${mobileMenuOpen ? "translate-x-0" : "-translate-x-full"}`}
+                className={`fixed inset-y-0 left-0 z-50 flex w-56 shrink-0 transform flex-col border-r bg-card transition-[transform,width,box-shadow] duration-300 ease-in-out motion-reduce:transition-none md:inset-auto md:translate-x-0 md:absolute md:inset-y-0 md:left-0 md:overflow-hidden ${collapsed ? (peek ? "md:w-64 md:shadow-xl" : "md:w-14") : "md:w-64"} ${mobileMenuOpen ? "translate-x-0" : "-translate-x-full"}`}
             >
-                <div className={`flex shrink-0 items-center justify-between border-b border-[#eaf0f5] p-4 ${centerWhenCollapsed}`}>
+                <div className={`flex h-14 shrink-0 items-center justify-between border-b border-[#eaf0f5] px-4 ${centerWhenCollapsed}`}>
                     <Link to="/" className="flex min-w-0 items-center gap-3" onClick={() => setMobileMenuOpen(false)}>
-                        <img src="/divine-logo.svg" alt="Divine" className="h-8 w-auto shrink-0" />
+                        <img src="/divine-logo.svg" alt="Divine" className="h-[29px] w-auto shrink-0" />
                         <div className={`min-w-0 leading-tight ${hideWhenCollapsed}`}>
-                            <p className="text-base font-bold tracking-tight text-[#263241]">Lead to Order</p>
-                            <p className="text-xs text-[#64748b]">Divine Empire</p>
+                            <p className="text-lg font-semibold text-[#263241]">Lead to Order</p>
+                            <p className="text-xs text-[#64748b]">Divine Empire Pvt. Ltd.</p>
                         </div>
                     </Link>
                     <button
@@ -227,13 +234,13 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
                     </button>
                 </div>
 
-                <nav aria-label="Main" className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-2 py-3">
+                <nav aria-label="Main" className="flex flex-1 flex-col gap-1 overflow-y-auto px-2 py-2">
                     {navItems.map((item) => {
                         if (item.isMaster) {
                             const isMasterActive = location.pathname.startsWith("/master");
                             const Icon = item.icon;
                             return (
-                                <div key="master-data-collapsible" className="flex flex-col">
+                                <div key="master-data-collapsible" className="flex shrink-0 flex-col">
                                     <button
                                         type="button"
                                         onClick={() => {
@@ -243,14 +250,10 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
                                         }}
                                         title={rail ? item.label : undefined}
                                         aria-expanded={masterExpanded}
-                                        className={`group flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm transition-colors duration-150 ${centerWhenCollapsed} ${
-                                            isMasterActive
-                                                ? "bg-[#f0f6fc] font-semibold text-[#1b5e98]"
-                                                : "font-medium text-[#4b5a6e] hover:bg-[#f4f7fa] hover:text-[#263241]"
-                                        }`}
+                                        className={navItemClass(isMasterActive)}
                                     >
                                         <span className="flex min-w-0 items-center gap-3">
-                                            <Icon className={`h-[17px] w-[17px] shrink-0 ${isMasterActive ? "text-[#2274b8]" : "text-[#8a9bb0] group-hover:text-[#4b5a6e]"}`} />
+                                            <Icon className={`h-4 w-4 shrink-0 ${isMasterActive ? "text-primary" : ""}`} />
                                             <span className={`truncate ${hideWhenCollapsed}`}>{item.label}</span>
                                         </span>
                                         <svg
@@ -263,7 +266,7 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
                                             strokeWidth="2"
                                             strokeLinecap="round"
                                             strokeLinejoin="round"
-                                            className={`h-4 w-4 shrink-0 text-[#8a9bb0] transition-transform duration-200 ${masterExpanded ? "rotate-180" : ""} ${hideWhenCollapsed}`}
+                                            className={`h-4 w-4 shrink-0 transition-transform duration-200 ${masterExpanded ? "rotate-180" : ""} ${hideWhenCollapsed}`}
                                             aria-hidden="true"
                                         >
                                             <polyline points="6 9 12 15 18 9"></polyline>
@@ -282,14 +285,14 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
                                                         to={sub.href}
                                                         onClick={() => setMobileMenuOpen(false)}
                                                         aria-current={isSubActive ? "page" : undefined}
-                                                        className={`relative flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors duration-150 ${
+                                                        className={`relative flex shrink-0 items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors duration-150 ${
                                                             isSubActive
-                                                                ? "bg-[#f0f6fc] font-semibold text-[#1b5e98]"
-                                                                : "font-medium text-[#4b5a6e] hover:bg-[#f4f7fa] hover:text-[#263241]"
+                                                                ? "bg-accent font-medium text-foreground"
+                                                                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                                                         }`}
                                                     >
                                                         <span className="flex items-center gap-2 truncate">
-                                                            <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${isSubActive ? "bg-[#3b8ad0]" : "bg-[#c3cedb]"}`} />
+                                                            <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${isSubActive ? "bg-primary" : "bg-border"}`} />
                                                             <span className="truncate">{sub.label}</span>
                                                         </span>
                                                         {subCount !== null && (
@@ -316,23 +319,18 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
                                 onClick={() => setMobileMenuOpen(false)}
                                 aria-current={active ? "page" : undefined}
                                 title={rail ? item.label : undefined}
-                                className={`group flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm transition-colors duration-150 ${centerWhenCollapsed} ${
-                                    active
-                                        ? "bg-[#f0f6fc] font-semibold text-[#1b5e98]"
-                                        : "font-medium text-[#4b5a6e] hover:bg-[#f4f7fa] hover:text-[#263241]"
-                                }`}
+                                className={navItemClass(active)}
                             >
                                 <span className="flex min-w-0 items-center gap-3">
-                                    <Icon className={`h-[17px] w-[17px] shrink-0 ${active ? "text-[#2274b8]" : "text-[#8a9bb0] group-hover:text-[#4b5a6e]"}`} />
+                                    <Icon className={`h-4 w-4 shrink-0 ${active ? "text-primary" : ""}`} />
                                     <span className={`truncate ${hideWhenCollapsed}`}>{item.label}</span>
                                 </span>
                                 <span className={`flex shrink-0 items-center gap-2 ${hideWhenCollapsed}`}>
                                     {count !== null && (
-                                        <span className="rounded bg-primary/10 px-1.5 text-xs font-semibold tabular-nums text-brand-700">
+                                        <span className="ml-2 shrink-0 rounded bg-primary/10 px-1.5 text-xs font-semibold tabular-nums text-brand-700">
                                             {count}
                                         </span>
                                     )}
-                                    {active && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#3b8ad0]" />}
                                 </span>
                             </Link>
                         );

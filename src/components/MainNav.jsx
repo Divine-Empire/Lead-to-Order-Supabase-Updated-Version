@@ -9,87 +9,47 @@ function initials(name) {
   return ((parts[0]?.[0] || "") + (parts[1]?.[0] || "")).toUpperCase() || "U"
 }
 
+// Title + description per page, keyed by route prefix (longest match wins).
+const MASTER_DESC = "Centralized master records, distribution rules, and catalog management"
+const PAGE_METADATA = {
+  "/leads": { title: "Lead Management", description: "Enter the details of the new lead" },
+  "/call-tracker": { title: "Call Tracker", description: "Track and manage all your follow-up calls" },
+  "/enquiry-tracker": { title: "Enquiry Tracker", description: "Track the progress of enquiries through the sales pipeline" },
+  "/quotation": { title: "Quotation", description: "Create and manage quotations for your leads" },
+  "/series-quotation": { title: "Series Quotation", description: "Create Lite Plus and Ultra Tough series quotations" },
+  "/fos-weekly-plan": { title: "Weekly Plan", description: "Plan the week's field visits and compare it with the previous week" },
+  "/fos-enquiries": { title: "FOS Enquiries", description: "Open leads and enquiries where you are the Enquiry Receiver or Assigned Person" },
+  "/field-sales-logs": { title: "Field Sales Logs", description: "Browse field sales visit logs and export them" },
+  "/duplicate-logs": { title: "Duplicate Enquiry Logs", description: "Leads and enquiries created over existing open ones, and who has read each alert" },
+  "/report": { title: "Reports", description: "View sales performance reports and charts" },
+  "/master": { title: "Master Data", description: MASTER_DESC },
+  "/master/client": { title: "Master Data - Client Master", description: MASTER_DESC },
+  "/master/sc-crm-distribution": { title: "Master Data - SC-CRM Distribution", description: MASTER_DESC },
+  "/master/sc-distribution": { title: "Master Data - SC-CRM Distribution", description: MASTER_DESC },
+  "/master/crm-distribution": { title: "Master Data - SC-CRM Distribution", description: MASTER_DESC },
+  "/master/dropdowns": { title: "Master Data - Dropdowns", description: MASTER_DESC },
+  "/master/consignors": { title: "Master Data - Consignor Details", description: MASTER_DESC },
+  "/master/items": { title: "Master Data - Item-Master", description: MASTER_DESC },
+  "/master/tat-config": { title: "Master Data - TAT Configuration", description: MASTER_DESC },
+  "/master/report-persons": { title: "Master Data - Report Persons", description: MASTER_DESC },
+  "/setting": { title: "Settings", description: "System settings and database management" },
+}
+const DASHBOARD_META = { title: "Leads To Order System", description: "Monitor your sales pipeline and track conversions in real-time" }
+
+function pageMeta(path) {
+  if (path === "/") return DASHBOARD_META
+  const key = Object.keys(PAGE_METADATA)
+    .filter((p) => path === p || path.startsWith(p + "/"))
+    .sort((x, y) => y.length - x.length)[0]
+  return PAGE_METADATA[key] || { title: "", description: "" }
+}
+
 function MainNav({ setMobileMenuOpen }) {
   const authContext = useContext(AuthContext) || {}
   const { currentUser = null, userType = null, isAdmin = () => false } = authContext
   const location = useLocation()
 
-  const getPageHeader = () => {
-    const path = location.pathname
-    if (path === "/") return {
-      title: "Leads To Order System",
-      description: "Monitor your sales pipeline and track conversions in real-time"
-    }
-    if (path.startsWith("/leads")) return {
-      title: "Lead Management",
-      description: "Enter the details of the new lead"
-    }
-    if (path.startsWith("/call-tracker")) return {
-      title: "Call Tracker",
-      description: "Track and manage all your follow-up calls"
-    }
-    if (path.startsWith("/enquiry-tracker")) return {
-      title: "Enquiry Tracker",
-      description: "Track the progress of enquiries through the sales pipeline"
-    }
-    if (path.startsWith("/quotation")) return {
-      title: "Quotation",
-      description: "Create and manage quotations for your leads"
-    }
-    if (path.startsWith("/series-quotation")) return {
-      title: "Series Quotation",
-      description: "Create Lite Plus and Ultra Tough series quotations"
-    }
-    if (path.startsWith("/fos-weekly-plan")) return {
-      title: "Weekly Plan",
-      description: "Plan the week's field visits and compare it with the previous week"
-    }
-    if (path.startsWith("/fos-enquiries")) return {
-      title: "FOS Enquiries",
-      description: "Open leads and enquiries where you are the Enquiry Receiver or Assigned Person"
-    }
-    if (path.startsWith("/field-sales-logs")) return {
-      title: "Field Sales Logs",
-      description: "Browse field sales visit logs and export them"
-    }
-    if (path.startsWith("/duplicate-logs")) return {
-      title: "Duplicate Enquiry Logs",
-      description: "Leads and enquiries created over existing open ones, and who has read each alert"
-    }
-    if (path.startsWith("/report")) return {
-      title: "Reports",
-      description: "View sales performance reports and charts"
-    }
-    if (path.startsWith("/master")) {
-      const subStages = {
-        "/master/client": "Client Master",
-        "/master/sc-crm-distribution": "SC-CRM Distribution",
-        "/master/sc-distribution": "SC-CRM Distribution",
-        "/master/crm-distribution": "SC-CRM Distribution",
-        "/master/dropdowns": "Dropdowns",
-        "/master/consignors": "Consignor Details",
-        "/master/items": "Item-Master",
-        "/master/tat-config": "TAT Configuration",
-        "/master/report-persons": "Report Persons",
-      }
-      const sub = Object.keys(subStages).find((p) => path === p || path.startsWith(p + "/"))
-      if (sub) return {
-        title: `Master Data - ${subStages[sub]}`,
-        description: "Centralized master records, distribution rules, and catalog management"
-      }
-    }
-    if (path.startsWith("/master")) return {
-      title: "Master Data",
-      description: "Centralized master records, distribution rules, and catalog management"
-    }
-    if (path.startsWith("/setting")) return {
-      title: "Settings",
-      description: "System settings and database management"
-    }
-    return { title: "", description: "" }
-  }
-
-  const { title, description } = getPageHeader()
+  const { title, description } = pageMeta(location.pathname)
   const showAdminView = (location.pathname.startsWith("/call-tracker") || location.pathname.startsWith("/enquiry-tracker")) && isAdmin && isAdmin()
   const displayName = currentUser?.fullName || currentUser?.username || "User"
 
@@ -106,9 +66,9 @@ function MainNav({ setMobileMenuOpen }) {
         </button>
 
         <div className="min-w-0">
-          {title && <h1 className="truncate text-lg font-semibold leading-6 tracking-tight text-foreground">{title}</h1>}
+          {title && <h1 className="truncate text-base font-semibold leading-tight text-foreground md:text-lg">{title}</h1>}
           <div className="flex items-center gap-2">
-            {description && <p className="hidden truncate text-sm text-muted-foreground md:block">{description}</p>}
+            {description && <p className="hidden truncate text-xs text-muted-foreground md:block mt-0.5">{description}</p>}
             {showAdminView && (
               <span className="inline-flex shrink-0 items-center rounded border border-success/25 bg-success/10 px-2 py-0.5 text-xs font-medium text-success">
                 Admin view: showing all data
