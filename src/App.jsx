@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useRef, createContext, lazy, Suspense } from "react"
+import { useState, useEffect, useRef, useContext, createContext, lazy, Suspense } from "react"
 import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom"
 import Login from "./pages/auth/Login"
 import MainNav from "./components/MainNav"
@@ -44,8 +44,36 @@ const RouteFallback = () => (
 
 // Create auth context
 export const AuthContext = createContext(null)
-// Create data context to manage data access based on user type
-export const DataContext = createContext(null)
+// The user's last dashboard numbers (utils/dashboardMetrics.js); removed on logout.
+export const DASHBOARD_STORAGE_KEY = "dashboardMetrics"
+
+// Lives outside App: a component defined inside it is a new type on every App render, which
+// remounted the open page (and refetched its data) each time a toast or the session state changed.
+// pageKey = the page access key (src/constants/pageAccess.js).
+function ProtectedRoute({ children, adminOnly = false, pageKey = null }) {
+  const { isAuthenticated, sessionChecked, isAdmin, canAccess, showNotification } = useContext(AuthContext)
+  if (!isAuthenticated) {
+    return <Navigate to="/login" />;
+  }
+
+  // Until the stored session is confirmed only the dashboard opens; it shows no numbers before that.
+  if (!sessionChecked && !(pageKey === "dashboard" && canAccess(pageKey))) return <RouteFallback />
+
+  // If admin-only route and user is not admin, redirect to dashboard
+  if (adminOnly && !isAdmin()) {
+    showNotification("You don't have permission to access this page", "error");
+    return <Navigate to="/" />;
+  }
+
+  if (pageKey && !canAccess(pageKey)) {
+    const first = firstAllowedPage(canAccess)
+    // No access to the landing page: send them to the first page they do have.
+    if (pageKey === "dashboard" && first && first.href !== "/") return <Navigate to={first.href} replace />
+    return <PermissionDenied homeHref={first?.href} homeLabel={first?.label} />
+  }
+
+  return children;
+}
 
 function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(() => {
@@ -59,7 +87,6 @@ function App() {
   const [userType, setUserType] = useState(() => {
     return localStorage.getItem("userType") || null
   })
-  const [userData, setUserData] = useState(null)
   // Page keys this user may open (login.page_access); null = no explicit list (default non-admin set).
   const [pageAccess, setPageAccess] = useState(() => {
     try {
@@ -90,8 +117,8 @@ function App() {
     }
   })
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
-  // A stored session is re-checked against the login table before any page
-  // renders (see below); until then the routes are held back.
+  // A stored session is re-checked against the login table (see below); until
+  // then ProtectedRoute holds the pages back.
   const [sessionChecked, setSessionChecked] = useState(() => localStorage.getItem("isAuthenticated") !== "true")
   // Latest values for the background re-check (its listeners outlive renders).
   const currentUserRef = useRef(currentUser)
@@ -106,56 +133,28 @@ function App() {
   const logoutRef = useRef(null)
   const lastSessionCheckRef = useRef(0) // focus + visibilitychange fire together: one app_session per 5 s
 
-  // Check if user is already logged in and fetch latest alternate_access from database
+  // Confirm a stored session with app_session (access, role, pages, scoping).
+  // A failed request keeps the stored values, which the state started from.
   useEffect(() => {
-    const auth = localStorage.getItem("isAuthenticated")
-    const storedUser = localStorage.getItem("currentUser")
-    const storedUserType = localStorage.getItem("userType")
-
-    if (auth === "true" && storedUser) {
-      const parsedUser = JSON.parse(storedUser)
-      setIsAuthenticated(true)
-      setCurrentUser(parsedUser)
-      setUserType(storedUserType)
-
-      // Re-check the session via app_session (access, role, pages, scoping).
-      const fetchLatestAlternateAccess = async () => {
-        const fallback = () => {
-          const storedAlternateAccess = localStorage.getItem("alternateAccess")
-          let storedRestrictedLeadSources = []
-          try { storedRestrictedLeadSources = JSON.parse(localStorage.getItem("restrictedLeadSources") || "[]") } catch { /* keep [] */ }
-          setAlternateAccess(storedAlternateAccess || null)
-          setRestrictedLeadSources(storedRestrictedLeadSources)
-          fetchUserData(parsedUser.fullName, storedUserType, storedAlternateAccess, storedRestrictedLeadSources)
-        }
-        // A session stored by the previous version has no loginId: log in again once.
-        if (!parsedUser.loginId) {
-          endInvalidSession()
-          return
-        }
-        try {
-          lastSessionCheckRef.current = Date.now()
-          const { data, error } = await supabase.rpc('app_session', { p_system: 'lto', p_login_id: parsedUser.loginId })
-          if (error) {
-            console.error("Error checking session:", error)
-            fallback()
-            return
-          }
-          // null = user removed, login disabled or LTO access removed.
-          if (!data) {
-            endInvalidSession()
-            return
-          }
-          const info = applySessionPayload(data, parsedUser)
-          fetchUserData(info.fullName, data.role, info.alternateAccess, info.restricted)
-        } catch (err) {
-          console.error("Error checking session:", err)
-          fallback()
-        }
-      }
-
-            fetchLatestAlternateAccess().finally(() => setSessionChecked(true))
+    if (sessionChecked) return
+    const storedUser = currentUserRef.current
+    // A session stored by the previous version has no loginId: log in again once.
+    if (!storedUser?.loginId) {
+      endInvalidSession()
+      return
     }
+    lastSessionCheckRef.current = Date.now()
+    supabase.rpc('app_session', { p_system: 'lto', p_login_id: storedUser.loginId })
+      .then(({ data, error }) => {
+        if (error) console.error("Error checking session:", error)
+        // null = user removed, login disabled or LTO access removed.
+        else if (!data) endInvalidSession()
+        else applySessionPayload(data, storedUser)
+      })
+      .then(() => setSessionChecked(true), (err) => {
+        console.error("Error checking session:", err)
+        setSessionChecked(true)
+      })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -193,115 +192,6 @@ function App() {
     }
   }, [isAuthenticated])
 
-  // Function to fetch data based on user type FROM SUPABASE.
-  // For non-admins, `fullName` (the user's Full Name, matched against the
-  // "SC Assigned" / sales coordinator name on leads & enquiries) scopes the
-  // data -- UNLESS `restrictedLeadSources` is non-empty, in which case that
-  // completely replaces the name-based scoping with a lead_source-based one
-  // (see login.restricted_lead_sources): this account sees every record
-  // whose lead_source matches, regardless of who it's assigned to.
-  const fetchUserData = async (fullName, userType, altAccess = null, restrictedLeadSources = []) => {
-    try {
-      const hasLeadSourceRestriction = Array.isArray(restrictedLeadSources) && restrictedLeadSources.length > 0;
-
-      if (userType === "admin") {
-        // Admin sees all data - fetch from appropriate Supabase tables
-        const { data: leadsData, error: leadsError } = await supabase
-          .from('lto_leads')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(100);
-
-        const { data: enquiryData, error: enquiryError } = await supabase
-          .from('lto_enquiries')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(100);
-
-        if (leadsError || enquiryError) {
-          console.error("Error fetching data from Supabase:", leadsError || enquiryError);
-          showNotification("Failed to fetch data from database", "error");
-          return;
-        }
-
-        // Combine data from different tables
-        const combinedData = {
-          leads: leadsData || [],
-          enquiries: enquiryData || []
-        };
-        
-        setUserData(combinedData);
-      } else if (hasLeadSourceRestriction) {
-        // Lead-source-restricted user: every record whose lead_source
-        // matches, regardless of who it's assigned to -- name-based scoping
-        // (fullName/altAccess) does not apply at all in this branch.
-        const { data: userLeads, error: userLeadsError } = await supabase
-          .from('lto_leads')
-          .select('*')
-          .in('lead_source', restrictedLeadSources)
-          .order('created_at', { ascending: false })
-          .limit(100);
-
-        const { data: userEnquiries, error: userEnquiriesError } = await supabase
-          .from('lto_enquiries')
-          .select('*')
-          .in('lead_source', restrictedLeadSources)
-          .order('created_at', { ascending: false })
-          .limit(100);
-
-        if (userLeadsError || userEnquiriesError) {
-          console.error("Error fetching lead-source-restricted data from Supabase:", userLeadsError || userEnquiriesError);
-          showNotification("Failed to fetch user data", "error");
-          return;
-        }
-
-        setUserData({ leads: userLeads || [], enquiries: userEnquiries || [] });
-      } else {
-        // Regular user sees data assigned to their Full Name + any alternate_access names
-        // Build a list of full names to fetch data for
-        let namesToFetch = [fullName].filter(Boolean);
-
-        // If alternate_access has comma-separated full names, add them to the list
-        if (altAccess && altAccess.trim() !== '') {
-          const alternateNames = altAccess.split(',').map(u => u.trim()).filter(u => u !== '');
-          namesToFetch = [...new Set([...namesToFetch, ...alternateNames])];
-        }
-
-        // Fetch leads assigned (sc_name) to any of the names in the list
-        const { data: userLeads, error: userLeadsError } = await supabase
-          .from('lto_leads')
-          .select('*')
-          .in('sc_name', namesToFetch)
-          .order('created_at', { ascending: false })
-          .limit(100);
-
-        // Fetch enquiries assigned (sales_person_name) to any of the names in the list
-        const { data: userEnquiries, error: userEnquiriesError } = await supabase
-          .from('lto_enquiries')
-          .select('*')
-          .in('sales_person_name', namesToFetch)
-          .order('created_at', { ascending: false })
-          .limit(100);
-
-        if (userLeadsError || userEnquiriesError) {
-          console.error("Error fetching user data from Supabase:", userLeadsError || userEnquiriesError);
-          showNotification("Failed to fetch user data", "error");
-          return;
-        }
-
-        const userSpecificData = {
-          leads: userLeads || [],
-          enquiries: userEnquiries || []
-        };
-        
-        setUserData(userSpecificData);
-      }
-    } catch (error) {
-      console.error("Data fetching error:", error);
-      showNotification("An error occurred while fetching data", "error");
-    }
-  }
-
   const login = async (username, password) => {
     try {
       const { data, error } = await supabase.rpc('app_login', { p_system: 'lto', p_username: username, p_password: password })
@@ -322,12 +212,9 @@ function App() {
         fullName: data.full_name || null,
         loginTime: new Date().toISOString()
       }
-      const info = applySessionPayload(data, userInfo)
+      applySessionPayload(data, userInfo)
       setIsAuthenticated(true);
       localStorage.setItem("isAuthenticated", "true");
-
-      // Fetch data based on user type FROM SUPABASE, scoped by full_name + alternate_access (or lead source restriction)
-      await fetchUserData(info.fullName, data.role, info.alternateAccess, info.restricted);
 
       showNotification(`Welcome, ${username}! (${data.role})`, "success");
       return true;
@@ -345,7 +232,6 @@ function App() {
     setIsAuthenticated(false);
     setCurrentUser(null);
     setUserType(null);
-    setUserData(null);
     setAlternateAccess(null);
     setRestrictedLeadSources([]);
     setPageAccess(null);
@@ -358,6 +244,7 @@ function App() {
     localStorage.removeItem("alternateAccess");
     localStorage.removeItem("restrictedLeadSources");
     localStorage.removeItem('quotation_auto_save');
+    localStorage.removeItem(DASHBOARD_STORAGE_KEY);
     showNotification(message, message === "Logged out successfully" ? "success" : "error");
   }
   logoutRef.current = logout
@@ -429,7 +316,7 @@ function App() {
     return Array.isArray(restrictedLeadSources) ? restrictedLeadSources : [];
   }
 
-  // Applies an app_login / app_session payload to state + localStorage; returns the values used for data scoping.
+  // Applies an app_login / app_session payload to state + localStorage.
   function applySessionPayload(payload, baseUser) {
     const lto = payload.lto || {}
     const role = payload.role || null
@@ -451,7 +338,6 @@ function App() {
     localStorage.setItem("restrictedLeadSources", JSON.stringify(restricted))
     localStorage.setItem("fosAlternateAccess", JSON.stringify(fos))
     localStorage.setItem("currentUser", JSON.stringify(user))
-    return { fullName, alternateAccess: alt, restricted }
   }
 
   // Keeps the page list in state + localStorage (only rewrites when it actually changed).
@@ -466,33 +352,12 @@ function App() {
   // "master" is true when any Master Data page is allowed.
   const canAccess = (key) => isAdmin() || allows(pageAccess, key)
 
-  // Protected route component. pageKey = the page access key (src/constants/pageAccess.js).
-  const ProtectedRoute = ({ children, adminOnly = false, pageKey = null }) => {
-    if (!isAuthenticated) {
-      return <Navigate to="/login" />;
-    }
-    
-    // If admin-only route and user is not admin, redirect to dashboard
-    if (adminOnly && !isAdmin()) {
-      showNotification("You don't have permission to access this page", "error");
-      return <Navigate to="/" />;
-    }
-    
-    if (pageKey && !canAccess(pageKey)) {
-      const first = firstAllowedPage(canAccess)
-      // No access to the landing page: send them to the first page they do have.
-      if (pageKey === "dashboard" && first && first.href !== "/") return <Navigate to={first.href} replace />
-      return <PermissionDenied homeHref={first?.href} homeLabel={first?.label} />
-    }
-
-    return children;
-  }
-
   return (
     <AuthContext.Provider value={{ 
       canAccess,
       pageAccess,
       isAuthenticated, 
+      sessionChecked,
       login, 
       logout, 
       showNotification,
@@ -508,7 +373,6 @@ function App() {
       hasLeadSourceRestriction,
       getLeadSourcesToFilter
     }}>
-      <DataContext.Provider value={{ userData, fetchUserData }}>
         <Router>
           <div className="flex flex-col h-screen">
             <UpdateBanner />
@@ -529,7 +393,6 @@ function App() {
               )}
 
               <main className={`flex-1 overflow-auto ${isAuthenticated ? 'p-4 md:p-6' : ''}`}>
-                {isAuthenticated && !sessionChecked ? <RouteFallback /> : (
                 <Suspense fallback={<RouteFallback />}>
                 <Routes>
                   <Route path="/login" element={!isAuthenticated ? <Login /> : <Navigate to="/" />} />
@@ -705,7 +568,6 @@ function App() {
                   <Route path="*" element={<Navigate to="/" />} />
                 </Routes>
                 </Suspense>
-                )}
               </main>
               {isAuthenticated && <Footer />}
             </div>
@@ -714,7 +576,6 @@ function App() {
           </div>
           </div>
         </Router>
-      </DataContext.Provider>
     </AuthContext.Provider>
   )
 }

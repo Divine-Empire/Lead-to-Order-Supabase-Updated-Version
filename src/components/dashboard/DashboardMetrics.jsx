@@ -2,6 +2,7 @@
 // this month against last month, and the
 // per-SC breakup for admins and HODs. Numbers: lto_dashboard_sc_metrics, one row per SC (scRows).
 
+import { useDeferredValue, useMemo } from "react"
 import { AlertCircleIcon } from "../Icons"
 import { todayIST } from "../../utils/dashboardMetrics"
 
@@ -90,16 +91,23 @@ const monthRanges = () => {
   const prevLast = new Date(y, m - 1, 0).getDate()
   return { month: label(new Date(y, m - 1, day)), prev: label(new Date(y, m - 2, Math.min(day, prevLast))) }
 }
+const NO_ROWS = []
 const sum = (rows, key) => rows.reduce((total, row) => total + Number(row[key] || 0), 0)
 
-function DashboardMetrics({ scRows, isLoading, error, toolbar, wholeTeam, scFilter = "all" }) {
-  const loaded = !isLoading && !error && Boolean(scRows)
-  const allRows = scRows || []
-  const rows = wholeTeam && scFilter !== "all" ? allRows.filter((r) => r.sc === scFilter) : allRows
+function DashboardMetrics({ scRows, isUpdating, error, toolbar, wholeTeam, scFilter = "all" }) {
+  const loaded = Boolean(scRows)
+  const rows = useMemo(
+    () => (scRows || []).filter((r) => !wholeTeam || scFilter === "all" || r.sc === scFilter),
+    [scRows, wholeTeam, scFilter]
+  )
+  // The totals paint first, the per-SC tables right after.
+  const tableRows = useDeferredValue(wholeTeam ? rows : NO_ROWS, NO_ROWS)
 
   return (
     // No padding: the cards fill the master card, the 1px gaps over the border colour draw the dividers.
-    <section className="grid gap-px overflow-hidden rounded-lg border bg-border shadow-sm" aria-label="Dashboard metrics">
+    // grid-cols-1 keeps the column at the card's width; without it the wide tables stretch it.
+    // The negative margin cancels the page padding of <main> (App.jsx), so the dashboard runs edge to edge.
+    <section className="@container -m-4 grid grid-cols-1 gap-px overflow-hidden border-b bg-border md:-m-6" aria-label="Dashboard metrics">
       <div className="flex min-h-8 flex-wrap items-center justify-between gap-3 bg-card px-4 py-3">
         <div>
           <h1 className="text-base font-semibold text-foreground">Sales Coordinator&apos;s Dashboard</h1>
@@ -110,19 +118,22 @@ function DashboardMetrics({ scRows, isLoading, error, toolbar, wholeTeam, scFilt
             <span className={TONES.red.text}>● below 40%</span>
           </p>
         </div>
-        {toolbar}
+        <div className="flex items-center">
+          <span role="status" className="text-xs text-muted-foreground not-empty:mr-3">{loaded && isUpdating ? "Updating…" : ""}</span>
+          {toolbar}
+        </div>
       </div>
 
-      {error && !isLoading && (
+      {error && (
         <div role="alert" className="bg-card">
           <p className="flex items-center gap-2 bg-destructive/10 px-4 py-3 text-sm text-destructive">
             <AlertCircleIcon className="h-4 w-4 shrink-0" />
-            <span>Unable to load dashboard metrics ({error}). Try refreshing the page.</span>
+            <span>Unable to load dashboard metrics ({error}). {loaded && "These are the last loaded numbers. "}Try refreshing the page.</span>
           </p>
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-px xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-px @4xl:grid-cols-2">
         {FOLLOW_UPS.map((group) => (
           <section key={group.title} className="bg-card p-4">
             <h2 className="mb-3 text-sm font-semibold text-foreground">{group.title}</h2>
@@ -141,7 +152,7 @@ function DashboardMetrics({ scRows, isLoading, error, toolbar, wholeTeam, scFilt
         ))}
       </div>
 
-      <div className="grid grid-cols-1 gap-px lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-px @3xl:grid-cols-3">
         {ORDERS.map((group) => (
           <section key={group.title} className="bg-card">
            <div className={`h-full p-4 ${TONES[group.tone].soft}`}>
@@ -156,7 +167,7 @@ function DashboardMetrics({ scRows, isLoading, error, toolbar, wholeTeam, scFilt
                   <div key={o.key}>
                     <p className="text-xs text-muted-foreground">{o.label}</p>
                     {loaded ? (
-                      <p className={`mt-0.5 text-xl font-semibold leading-7 tabular-nums ${loaded && value > 0 ? TONES[group.tone].text : "text-foreground"}`} title={o.money ? rupees(value) : undefined}>
+                      <p className={`mt-0.5 text-xl font-semibold leading-7 tabular-nums ${value > 0 ? TONES[group.tone].text : "text-foreground"}`} title={o.money ? rupees(value) : undefined}>
                         {o.money ? shortRupees(value) : num(value)}
                       </p>
                     ) : (
@@ -171,9 +182,9 @@ function DashboardMetrics({ scRows, isLoading, error, toolbar, wholeTeam, scFilt
         ))}
       </div>
 
-      <MonthlyCard rows={rows} loaded={loaded} wholeTeam={wholeTeam} />
+      <MonthlyCard rows={rows} tableRows={tableRows} loaded={loaded} />
 
-      {wholeTeam && loaded && rows.length > 0 && <TeamTable rows={rows} />}
+      {tableRows.length > 0 && <TeamTable rows={tableRows} />}
     </section>
   )
 }
@@ -190,7 +201,7 @@ function TargetRing({ label, loaded, done, pending }) {
   const tone = TONES[loaded ? progressTone(done, target) : "none"]
   return (
     <div className="flex flex-col items-center gap-1 text-center">
-      <div className="relative h-20 w-20">
+      <div className="relative h-20 w-20 @2xl:h-24 @2xl:w-24">
         <svg viewBox="0 0 80 80" className="h-full w-full -rotate-90" aria-hidden="true">
           <circle cx="40" cy="40" r={RADIUS} fill="none" strokeWidth="6" className="stroke-secondary" />
           <circle
@@ -199,12 +210,12 @@ function TargetRing({ label, loaded, done, pending }) {
             className={`transition-all duration-700 motion-reduce:transition-none ${share > 0 ? tone.stroke : "opacity-0"}`}
           />
         </svg>
-        <span className={`absolute inset-0 flex items-center justify-center text-xs font-semibold tabular-nums ${tone.text}`}>
+        <span className={`absolute inset-0 flex items-center justify-center font-bold tabular-nums ${`${done}/${target}`.length > 6 ? "text-xs @2xl:text-sm" : "text-sm @2xl:text-lg"} ${tone.text}`}>
           {loaded ? <span aria-label={`${done} done out of ${target}`}>{done}/{target}</span> : <Skeleton />}
         </span>
       </div>
       <p className="text-xs font-medium text-foreground">{label}</p>
-      {loaded && <p className={`rounded-full px-2 py-0.5 text-xs ${tone.pill}`}>{target === 0 ? "Nothing due" : `${num(pending)} pending`}</p>}
+      {loaded && <p className={`rounded-full px-2 py-0.5 text-xs font-semibold ${tone.pill}`}>{target === 0 ? "Nothing due" : `${num(pending)} pending`}</p>}
     </div>
   )
 }
@@ -217,13 +228,14 @@ function Change({ now, before }) {
   // Nothing last month: there is no percentage to give.
   const text = before === 0 ? "New" : `${num(Math.round((Math.abs(now - before) / before) * 100))}%`
   return (
-    <span className={`whitespace-nowrap rounded-full px-1.5 py-0.5 text-xs font-medium ${TONES[up ? "green" : "red"].pill}`}>
+    // relative: keeps the sr-only text inside the table's scroll box, else it widens the whole page
+    <span className={`relative whitespace-nowrap rounded-full px-1.5 py-0.5 text-xs font-medium ${TONES[up ? "green" : "red"].pill}`}>
       <span aria-hidden="true">{up ? "▲" : "▼"}</span><span className="sr-only">{up ? "Up" : "Down"}</span> {text}
     </span>
   )
 }
 
-function MonthlyCard({ rows, loaded, wholeTeam }) {
+function MonthlyCard({ rows, tableRows, loaded }) {
   const ranges = monthRanges()
   const show = (m, n) => (m.money ? shortRupees(n) : num(n))
   const th = "whitespace-nowrap border-b px-3 py-2 font-medium text-muted-foreground"
@@ -233,7 +245,7 @@ function MonthlyCard({ rows, loaded, wholeTeam }) {
         <h2 id="monthly-card" className="text-sm font-semibold text-foreground">This month vs last month</h2>
         <span className="text-xs text-muted-foreground">{ranges.month} against {ranges.prev}</span>
       </div>
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4 @3xl:grid-cols-4">
         {MONTHLY.map((m) => {
           const now = sum(rows, `month_${m.key}`)
           const before = sum(rows, `prev_${m.key}`)
@@ -255,8 +267,29 @@ function MonthlyCard({ rows, loaded, wholeTeam }) {
           )
         })}
       </div>
-      {wholeTeam && loaded && rows.length > 0 && (
-        <div className="mt-4 overflow-x-auto">
+      {tableRows.length > 0 && (
+        <>
+        <ScCards rows={tableRows}>
+          {(r) => (
+            <dl className="grid gap-1.5">
+              {MONTHLY.map((m) => {
+                const now = Number(r[`month_${m.key}`])
+                const before = Number(r[`prev_${m.key}`])
+                return (
+                  <div key={m.key} className="flex flex-wrap items-center justify-between gap-x-2">
+                    <dt className="text-muted-foreground">{m.label}</dt>
+                    <dd className="ml-auto flex items-center gap-1.5 tabular-nums">
+                      <span className="font-medium text-foreground">{show(m, now)}</span>
+                      <span className="text-muted-foreground">(last {show(m, before)})</span>
+                      <Change now={now} before={before} />
+                    </dd>
+                  </div>
+                )
+              })}
+            </dl>
+          )}
+        </ScCards>
+        <div className="mt-4 hidden overflow-x-auto @2xl:block">
           <table className="w-full text-xs">
             <thead>
               <tr>
@@ -284,9 +317,30 @@ function MonthlyCard({ rows, loaded, wholeTeam }) {
             </tbody>
           </table>
         </div>
+        </>
       )}
     </section>
   )
+}
+
+// Narrow screens: one small card per SC instead of a wide table.
+function ScCards({ rows, children }) {
+  return (
+    <ul className="mt-3 grid gap-2 text-xs @2xl:hidden">
+      {rows.map((r) => (
+        <li key={r.sc || "none"} className="rounded-md border p-3">
+          <h3 className="mb-2 font-semibold text-foreground">{r.sc || "No SC assigned"}</h3>
+          {children(r)}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function DonePill({ row, cardKey }) {
+  const done = Number(row[`${cardKey}_done`])
+  const target = done + Number(row[`${cardKey}_pending`])
+  return <span className={`rounded-full px-1.5 py-0.5 tabular-nums ${TONES[progressTone(done, target)].pill}`}>{done}/{target}</span>
 }
 
 function TeamTable({ rows }) {
@@ -297,7 +351,41 @@ function TeamTable({ rows }) {
   return (
     <section className="bg-card p-4" aria-labelledby="team-breakup">
       <h2 id="team-breakup" className="text-sm font-semibold text-foreground">Team breakup</h2>
-      <div className="overflow-x-auto">
+      <ScCards rows={rows}>
+        {(r) => (
+          <>
+            <table className="w-full table-fixed text-center">
+              <thead>
+                <tr className="text-muted-foreground">
+                  <td />
+                  {FOLLOW_UPS[0].cards.map((c) => <th key={c.key} scope="col" className="pb-1 font-normal">{c.short}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {FOLLOW_UPS.map((g) => (
+                  <tr key={g.title}>
+                    <th scope="row" className="py-1 text-left font-normal text-muted-foreground">{g.title}</th>
+                    {g.cards.map((c) => <td key={c.key}><DonePill row={r} cardKey={c.key} /></td>)}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <dl className="mt-2 grid grid-cols-3 gap-2 border-t pt-2">
+              {ORDERS.map((g) => (
+                <div key={g.title}>
+                  <dt className="text-muted-foreground">{g.title}</dt>
+                  {g.cards.map((o) => (
+                    <dd key={o.key} className={`tabular-nums ${Number(r[o.key]) > 0 ? TONES[g.tone].text : "text-muted-foreground"}`}>
+                      {o.money ? shortRupees(r[o.key]) : num(r[o.key])}
+                    </dd>
+                  ))}
+                </div>
+              ))}
+            </dl>
+          </>
+        )}
+      </ScCards>
+      <div className="hidden overflow-x-auto @2xl:block">
         <table className="w-full text-xs">
           <thead>
             <tr>
@@ -313,11 +401,7 @@ function TeamTable({ rows }) {
             {rows.map((r) => (
               <tr key={r.sc || "none"} className="hover:bg-secondary/60">
                 <th scope="row" className="whitespace-nowrap border-b px-3 py-2 text-left font-medium text-foreground">{r.sc || "No SC assigned"}</th>
-                {cards.map((c) => {
-                  const done = Number(r[`${c.key}_done`])
-                  const target = done + Number(r[`${c.key}_pending`])
-                  return <td key={c.key} className={td}><span className={`rounded-full px-1.5 py-0.5 ${TONES[progressTone(done, target)].pill}`}>{done}/{target}</span></td>
-                })}
+                {cards.map((c) => <td key={c.key} className={td}><DonePill row={r} cardKey={c.key} /></td>)}
                 {orders.map((o) => (
                   <td key={o.key} className={`${td} ${Number(r[o.key]) > 0 ? TONES[o.tone].text : "text-muted-foreground"}`} title={o.money ? rupees(r[o.key]) : undefined}>{o.money ? shortRupees(r[o.key]) : num(r[o.key])}</td>
                 ))}

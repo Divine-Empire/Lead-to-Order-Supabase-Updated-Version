@@ -8,6 +8,8 @@
 -- For each follow-up card: *_pending = still to do now, *_done = was due when the day started (or was
 -- never called) and got handled today. Target Y = pending + done, so it does not shrink as work is done.
 -- created_at in these tables is UTC without a zone; +5:30 gives the IST day.
+-- lets the pipeline value look up one quotation's items; CONCURRENTLY (so quotations can still be saved) needs no transaction
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_make_quotation_items_quote_no_trim ON public.lto_make_quotation_items (btrim(quotation_no));
 BEGIN;
 -- the output columns changed, which CREATE OR REPLACE cannot do
 DROP FUNCTION IF EXISTS public.lto_dashboard_sc_metrics(text[], date, date);
@@ -76,13 +78,19 @@ tracker AS (
          nullif(lower(btrim(is_order_received_status)), ''), quotation_value_without_tax, btrim(quotation_number)
     FROM lto_enquiry_tracker_for_leads WHERE lead_id IS NOT NULL
 ),
+-- Only the records a card can use: still open, or touched since the 1st of last month (or p_from, if earlier).
+-- Everything else was closed before that; skipping it is what keeps this fast.
+wanted AS (
+  SELECT t.rid FROM tracker t CROSS JOIN d GROUP BY t.rid, d.prev_ts, d.from_ts
+  HAVING bool_and(t.decision IS NULL) OR max(t.created_at) >= least(d.prev_ts, coalesce(d.from_ts, '-infinity'))
+),
 stages AS (
   SELECT t.*, t.created_at >= d.day_start AS is_today,
          -- imported rows of one record share a timestamp; then the later stage is the newer one
          row_number() OVER w AS rn,
          row_number() OVER (PARTITION BY t.rid, t.created_at >= d.day_start
                             ORDER BY t.created_at DESC, r.rank DESC, t.id) AS rn_day
-    FROM tracker t CROSS JOIN d
+    FROM tracker t JOIN wanted USING (rid) CROSS JOIN d
     CROSS JOIN LATERAL (SELECT CASE t.current_stage WHEN 'order-status' THEN 3 WHEN 'order-expected' THEN 2
                                                     WHEN 'make-quotation' THEN 1 ELSE 0 END AS rank) r
   WINDOW w AS (PARTITION BY t.rid ORDER BY t.created_at DESC, r.rank DESC, t.id)
@@ -107,10 +115,6 @@ stage_state AS (
          (array_agg(quote_no ORDER BY rn) FILTER (WHERE current_stage = 'make-quotation'))[1] AS quote_no
     FROM stages CROSS JOIN d GROUP BY rid
 ),
-quote_items AS (
-  SELECT btrim(quotation_no) AS quote_no, sum(amount) AS total
-    FROM lto_make_quotation_items WHERE is_freight IS NOT TRUE GROUP BY 1
-),
 enq_rows AS (
   SELECT CASE WHEN e.id IS NOT NULL THEN e.sales_coordinator_name ELSE coalesce(cs.sc_name, l.sc_name) END AS sc,
          -- an enquiry (not a lead) counts as "not called" even before its first tracker entry
@@ -126,7 +130,8 @@ enq_rows AS (
     LEFT JOIN lto_enquiries e ON e.id = s.rid
     LEFT JOIN lto_leads l ON l.id = s.rid
     LEFT JOIN call_state cs ON cs.lead_id = l.id
-    LEFT JOIN quote_items q ON q.quote_no = s.quote_no
+    LEFT JOIN LATERAL (SELECT sum(i.amount) AS total FROM lto_make_quotation_items i
+                        WHERE NOT s.closed AND btrim(i.quotation_no) = s.quote_no AND i.is_freight IS NOT TRUE) q ON true
    WHERE e.id IS NOT NULL OR l.id IS NOT NULL
   UNION ALL
   SELECT e.sales_coordinator_name, false, false, false, false, NULL, NULL, true, NULL, NULL, false, NULL, true, NULL

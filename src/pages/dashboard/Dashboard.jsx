@@ -4,7 +4,7 @@ import { useDashboardMetrics } from "../../utils/dashboardMetrics"
 
 function Dashboard() {
   const [scFilter, setScFilter] = useState("all")
-  const { scRows, isLoading, error, wholeTeam } = useDashboardMetrics()
+  const { scRows, isUpdating, error, wholeTeam } = useDashboardMetrics()
   const scNames = (scRows || []).map((r) => r.sc).filter(Boolean)
 
   const scSelect = wholeTeam && (
@@ -22,7 +22,7 @@ function Dashboard() {
   return (
     <DashboardMetrics
       scRows={scRows}
-      isLoading={isLoading}
+      isUpdating={isUpdating}
       error={error}
       toolbar={scSelect}
       wholeTeam={wholeTeam}

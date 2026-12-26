@@ -34,7 +34,7 @@ const PAGE_METADATA = {
   "/master/report-persons": { title: "Master Data - Report Persons", description: MASTER_DESC },
   "/setting": { title: "Settings", description: "System settings and database management" },
 }
-const DASHBOARD_META = { title: "Leads To Order System", description: "Monitor your sales pipeline and track conversions in real-time" }
+const DASHBOARD_META = { title: "Dashboard" }
 
 function pageMeta(path) {
   if (path === "/") return DASHBOARD_META

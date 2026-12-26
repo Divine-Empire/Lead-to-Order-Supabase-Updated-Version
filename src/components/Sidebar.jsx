@@ -18,7 +18,11 @@ function Sidebar({ mobileMenuOpen, setMobileMenuOpen }) {
     })
 
 
+    // Counts follow page changes, but at most once per 30 s (also absorbs a StrictMode remount).
+    const lastCountsRef = useRef(0);
     useEffect(() => {
+        if (Date.now() - lastCountsRef.current < 30000) return;
+        lastCountsRef.current = Date.now();
         const fetchCounts = async () => {
             try {
                 const safeFetch = async (queryPromise) => {
