@@ -1,4 +1,4 @@
-// DashboardMetrics.jsx - follow-up cards with today's done/target circle, lost and received orders, and the
+// DashboardMetrics.jsx - follow-up cards with today's done/target circle, pipeline / conversion / lost cards, and the
 // per-SC breakup for admins and HODs. Numbers: lto_dashboard_sc_metrics, one row per SC (scRows).
 
 import { AlertCircleIcon } from "../Icons"
@@ -22,10 +22,30 @@ const FOLLOW_UPS = [
   },
 ]
 const ORDERS = [
-  { key: "lost_count", label: "Lost orders", short: "Lost" },
-  { key: "lost_value", label: "Lost orders value", short: "Lost value", money: true },
-  { key: "received_count", label: "Received orders", short: "Received" },
-  { key: "received_value", label: "Received orders value", short: "Received value", money: true },
+  {
+    title: "Pipeline",
+    note: "Open now",
+    cards: [
+      { key: "pipeline_count", label: "Open enquiries / leads", short: "Open" },
+      { key: "pipeline_value", label: "Value without tax", short: "Value", money: true },
+    ],
+  },
+  {
+    title: "Conversion",
+    note: "Today",
+    cards: [
+      { key: "received_count", label: "Received orders", short: "Received" },
+      { key: "received_value", label: "Received orders value", short: "Value", money: true },
+    ],
+  },
+  {
+    title: "Lost details",
+    note: "Today",
+    cards: [
+      { key: "lost_count", label: "Lost orders", short: "Lost" },
+      { key: "lost_value", label: "Lost orders value", short: "Value", money: true },
+    ],
+  },
 ]
 
 const num = (n) => Number(n || 0).toLocaleString("en-IN")
@@ -45,7 +65,10 @@ function DashboardMetrics({ scRows, isLoading, error, toolbar, wholeTeam, scFilt
 
   return (
     <section className="space-y-3 rounded-lg border bg-card p-4 shadow-sm" aria-label="Dashboard metrics">
-      <div className="flex flex-wrap items-center justify-end gap-3">{toolbar}</div>
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-3">
+        <h1 className="text-base font-semibold text-foreground">Sales Coordinator&apos;s Dashboard</h1>
+        {toolbar}
+      </div>
 
       {error && !isLoading && (
         <div role="alert" className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
@@ -73,22 +96,32 @@ function DashboardMetrics({ scRows, isLoading, error, toolbar, wholeTeam, scFilt
         ))}
       </div>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {ORDERS.map((o) => {
-          const value = sum(rows, o.key)
-          return (
-            <div key={o.key} className="rounded-md border px-4 py-3">
-              <p className="text-xs text-muted-foreground">{o.label}</p>
-              {loaded ? (
-                <p className="mt-0.5 text-xl font-semibold leading-7 tabular-nums text-foreground" title={o.money ? rupees(value) : undefined}>
-                  {o.money ? shortRupees(value) : num(value)}
-                </p>
-              ) : (
-                <Skeleton />
-              )}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+        {ORDERS.map((group) => (
+          <section key={group.title} className="rounded-md border p-4">
+            <div className="mb-3 flex items-baseline justify-between gap-2">
+              <h2 className="text-sm font-semibold text-foreground">{group.title}</h2>
+              <span className="text-xs text-muted-foreground">{group.note}</span>
             </div>
-          )
-        })}
+            <div className="grid grid-cols-2 gap-3">
+              {group.cards.map((o) => {
+                const value = sum(rows, o.key)
+                return (
+                  <div key={o.key}>
+                    <p className="text-xs text-muted-foreground">{o.label}</p>
+                    {loaded ? (
+                      <p className="mt-0.5 text-xl font-semibold leading-7 tabular-nums text-foreground" title={o.money ? rupees(value) : undefined}>
+                        {o.money ? shortRupees(value) : num(value)}
+                      </p>
+                    ) : (
+                      <Skeleton />
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        ))}
       </div>
 
       {wholeTeam && loaded && rows.length > 0 && <TeamTable rows={rows} />}
@@ -130,23 +163,23 @@ function TargetRing({ label, loaded, done, pending }) {
 
 function TeamTable({ rows }) {
   const cards = FOLLOW_UPS.flatMap((g) => g.cards)
+  const orders = ORDERS.flatMap((g) => g.cards)
   const th = "whitespace-nowrap border-b px-3 py-2 font-medium text-muted-foreground"
   const td = "whitespace-nowrap border-b px-3 py-2 text-right tabular-nums"
   return (
     <section className="rounded-md border p-4" aria-labelledby="team-breakup">
       <h2 id="team-breakup" className="text-sm font-semibold text-foreground">Team breakup</h2>
-      <p className="mb-3 text-xs text-muted-foreground">Follow-ups show done today / target of today.</p>
+      <p className="mb-3 text-xs text-muted-foreground">Follow-ups show done today / target of today. Pipeline is open now; conversion and lost are for today.</p>
       <div className="overflow-x-auto">
         <table className="w-full text-xs">
           <thead>
             <tr>
               <th scope="col" rowSpan={2} className={`${th} text-left align-bottom`}>SC</th>
-              {FOLLOW_UPS.map((g) => <th key={g.title} scope="colgroup" colSpan={g.cards.length} className={`${th} text-center`}>{g.title}</th>)}
-              <th scope="colgroup" colSpan={ORDERS.length} className={`${th} text-center`}>Orders</th>
+              {[...FOLLOW_UPS, ...ORDERS].map((g) => <th key={g.title} scope="colgroup" colSpan={g.cards.length} className={`${th} text-center`}>{g.title}</th>)}
             </tr>
             <tr>
               {cards.map((c) => <th key={c.key} scope="col" className={`${th} text-right`}>{c.short}</th>)}
-              {ORDERS.map((o) => <th key={o.key} scope="col" className={`${th} text-right`}>{o.short}</th>)}
+              {orders.map((o) => <th key={o.key} scope="col" className={`${th} text-right`}>{o.short}</th>)}
             </tr>
           </thead>
           <tbody>
@@ -157,7 +190,7 @@ function TeamTable({ rows }) {
                   const done = Number(r[`${c.key}_done`])
                   return <td key={c.key} className={td}>{done}/{done + Number(r[`${c.key}_pending`])}</td>
                 })}
-                {ORDERS.map((o) => (
+                {orders.map((o) => (
                   <td key={o.key} className={td} title={o.money ? rupees(r[o.key]) : undefined}>{o.money ? shortRupees(r[o.key]) : num(r[o.key])}</td>
                 ))}
               </tr>

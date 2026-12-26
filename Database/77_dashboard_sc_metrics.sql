@@ -1,10 +1,15 @@
 -- Dashboard metric cards, one row per SC, so the same call gives the total and the HOD/admin breakup.
 --   p_sc     NULL = everyone, else only these SC names.
---   p_from/p_to  IST dates for lost / received only; the follow-up cards are always "today".
+--   p_from/p_to  IST dates for lost / received only; the follow-up cards are always "today", the pipeline is "now".
+-- pipeline_* = every open record of the Enquiry Tracker's Pending tab, quoted or not; value = items (without freight
+-- and tax) of the last make-quotation row's quotation number, or the value typed there when that number has no items.
 -- For each follow-up card: *_pending = still to do now, *_done = was due when the day started (or was
 -- never called) and got handled today. Target Y = pending + done, so it does not shrink as work is done.
 -- created_at in these tables is UTC without a zone; +5:30 gives the IST day.
-CREATE OR REPLACE FUNCTION public.lto_dashboard_sc_metrics(p_sc text[], p_from date, p_to date)
+BEGIN;
+-- the output columns changed, which CREATE OR REPLACE cannot do
+DROP FUNCTION IF EXISTS public.lto_dashboard_sc_metrics(text[], date, date);
+CREATE FUNCTION public.lto_dashboard_sc_metrics(p_sc text[], p_from date, p_to date)
 RETURNS TABLE (
   sc text,
   lead_today_pending bigint, lead_today_done bigint,
@@ -14,7 +19,8 @@ RETURNS TABLE (
   enq_overdue_pending bigint, enq_overdue_done bigint,
   enq_new_pending bigint, enq_new_done bigint,
   lost_count bigint, lost_value numeric,
-  received_count bigint, received_value numeric)
+  received_count bigint, received_value numeric,
+  pipeline_count bigint, pipeline_value numeric)
 LANGUAGE sql STABLE SET search_path TO 'public' AS $$
 WITH d AS (
   SELECT t AS today, t::timestamp - interval '330 minutes' AS day_start,
@@ -52,11 +58,11 @@ lead_rows AS (
 -- ---- enquiries + leads (Enquiry Tracker) ----
 tracker AS (
   SELECT enquiry_id AS rid, id, created_at, current_stage, next_call_date,
-         nullif(lower(btrim(is_order_received_status)), '') AS decision, quotation_value_without_tax AS val
+         nullif(lower(btrim(is_order_received_status)), '') AS decision, quotation_value_without_tax AS val, btrim(quotation_number) AS quote_no
     FROM lto_enquiry_tracker WHERE enquiry_id IS NOT NULL
   UNION ALL
   SELECT lead_id, id, created_at, current_stage, next_call_date,
-         nullif(lower(btrim(is_order_received_status)), ''), quotation_value_without_tax
+         nullif(lower(btrim(is_order_received_status)), ''), quotation_value_without_tax, btrim(quotation_number)
     FROM lto_enquiry_tracker_for_leads WHERE lead_id IS NOT NULL
 ),
 stages AS (
@@ -86,8 +92,13 @@ stage_state AS (
                   WHEN next_call_date = d.today THEN 'today' ELSE 'overdue' END) FILTER (WHERE rn_day = 1 AND NOT is_today) AS due_before,
          (array_agg(decision ORDER BY rn) FILTER (WHERE decision IS NOT NULL))[1] AS decision,
          (array_agg(created_at ORDER BY rn) FILTER (WHERE decision IS NOT NULL))[1] AS decided_at,
-         (array_agg(val ORDER BY rn) FILTER (WHERE current_stage = 'make-quotation'))[1] AS quote_value
+         (array_agg(val ORDER BY rn) FILTER (WHERE current_stage = 'make-quotation'))[1] AS quote_value,
+         (array_agg(quote_no ORDER BY rn) FILTER (WHERE current_stage = 'make-quotation'))[1] AS quote_no
     FROM stages CROSS JOIN d GROUP BY rid
+),
+quote_items AS (
+  SELECT btrim(quotation_no) AS quote_no, sum(amount) AS total
+    FROM lto_make_quotation_items WHERE is_freight IS NOT TRUE GROUP BY 1
 ),
 enq_rows AS (
   SELECT CASE WHEN e.id IS NOT NULL THEN e.sales_coordinator_name ELSE coalesce(cs.sc_name, l.sc_name) END AS sc,
@@ -96,14 +107,16 @@ enq_rows AS (
          s.stage_now = 'make-quotation' AND NOT s.closed AS waiting,
          CASE WHEN NOT s.closed THEN s.due_now END AS due_now,
          CASE WHEN NOT s.closed_before THEN s.due_before END AS due_before,
-         (d.from_ts IS NULL OR s.decided_at >= d.from_ts) AND (d.to_ts IS NULL OR s.decided_at < d.to_ts) AS in_range
+         (d.from_ts IS NULL OR s.decided_at >= d.from_ts) AND (d.to_ts IS NULL OR s.decided_at < d.to_ts) AS in_range,
+         NOT s.closed AS open, coalesce(q.total, s.quote_value) AS open_value
     FROM stage_state s CROSS JOIN d
     LEFT JOIN lto_enquiries e ON e.id = s.rid
     LEFT JOIN lto_leads l ON l.id = s.rid
     LEFT JOIN call_state cs ON cs.lead_id = l.id
+    LEFT JOIN quote_items q ON q.quote_no = s.quote_no
    WHERE e.id IS NOT NULL OR l.id IS NOT NULL
   UNION ALL
-  SELECT e.sales_coordinator_name, false, false, false, false, NULL, NULL, true, NULL, NULL, false
+  SELECT e.sales_coordinator_name, false, false, false, false, NULL, NULL, true, NULL, NULL, false, true, NULL
     FROM lto_enquiries e WHERE NOT EXISTS (SELECT 1 FROM lto_enquiry_tracker t WHERE t.enquiry_id = e.id)
 ),
 flags AS (
@@ -111,14 +124,15 @@ flags AS (
          due_now = 'overdue' AS c, touched AND due_before = 'overdue' AND due_now IS DISTINCT FROM 'overdue' AS e,
          never_called AS f, touched AND NOT had_before AS g,
          false AS h, false AS i, false AS j, false AS k, false AS l, false AS m,
-         false AS lost, false AS received, NULL::numeric AS val
+         false AS lost, false AS received, NULL::numeric AS val,
+         false AS open, NULL::numeric AS open_value
     FROM lead_rows
   UNION ALL
   SELECT sc, false, false, false, false, false, false,
          due_now = 'today', touched AND due_before = 'today' AND due_now IS DISTINCT FROM 'today',
          due_now = 'overdue', touched AND due_before = 'overdue' AND due_now IS DISTINCT FROM 'overdue',
          waiting AND NOT followed, quoted AND followed AND touched AND NOT followed_before,
-         decision = 'no' AND in_range, decision = 'yes' AND in_range, quote_value
+         decision = 'no' AND in_range, decision = 'yes' AND in_range, quote_value, open, open_value
     FROM enq_rows
 )
 SELECT coalesce(upper(btrim(f.sc)), '') AS sc,
@@ -126,11 +140,13 @@ SELECT coalesce(upper(btrim(f.sc)), '') AS sc,
        count(*) FILTER (WHERE f.f), count(*) FILTER (WHERE g), count(*) FILTER (WHERE h), count(*) FILTER (WHERE i),
        count(*) FILTER (WHERE j), count(*) FILTER (WHERE k), count(*) FILTER (WHERE f.l), count(*) FILTER (WHERE m),
        count(*) FILTER (WHERE lost), coalesce(sum(val) FILTER (WHERE lost), 0),
-       count(*) FILTER (WHERE received), coalesce(sum(val) FILTER (WHERE received), 0)
+       count(*) FILTER (WHERE received), coalesce(sum(val) FILTER (WHERE received), 0),
+       count(*) FILTER (WHERE f.open), coalesce(sum(open_value) FILTER (WHERE f.open), 0)
   FROM flags f
  WHERE (p_sc IS NULL OR upper(btrim(f.sc)) IN (SELECT upper(btrim(x)) FROM unnest(p_sc) x))
  GROUP BY 1
-HAVING bool_or(a OR b OR c OR e OR f.f OR g OR h OR i OR j OR k OR f.l OR m OR lost OR received)
+HAVING bool_or(a OR b OR c OR e OR f.f OR g OR h OR i OR j OR k OR f.l OR m OR lost OR received OR f.open)
  ORDER BY 1;
 $$;
 GRANT EXECUTE ON FUNCTION public.lto_dashboard_sc_metrics(text[], date, date) TO anon, authenticated, service_role;
+COMMIT;

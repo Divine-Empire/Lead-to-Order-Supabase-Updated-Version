@@ -3,17 +3,12 @@ import { useState, useEffect, useContext } from "react"
 import { AuthContext } from "../App"
 import supabase from "./supabase"
 
-export const ALL_TIME_START = "2000-01-01" // the dashboard's "All time" range
-
-// No start date = from the 1st of the end date's month (this month when that is empty too).
-const monthStart = (endDate) => {
-  const d = endDate ? new Date(endDate) : new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`
-}
+// Received and lost orders are today's only (IST, as in the SQL). en-CA = yyyy-mm-dd.
+const todayIST = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })
 
 // Short-lived cache so coming back to the dashboard within a minute shows the
-// numbers straight away. Keyed by the exact request, so a different user / date
-// range never sees another's data.
+// numbers straight away. Keyed by the exact request, so a different user
+// never sees another's data.
 const CACHE_TTL_MS = 60 * 1000
 const cache = new Map()
 
@@ -22,13 +17,13 @@ const cache = new Map()
 const seesWholeTeam = (user, isAdmin) =>
   Boolean(user?.isHod || user?.jobRole === "admin" || (!user?.jobRole && isAdmin))
 
-export function useDashboardMetrics({ startDate, endDate } = {}) {
+export function useDashboardMetrics() {
   const { currentUser = null, isAdmin = () => false, getUsernamesToFilter = () => [] } = useContext(AuthContext) || {}
   const wholeTeam = seesWholeTeam(currentUser, isAdmin())
   const request = JSON.stringify({
     p_sc: wholeTeam ? null : getUsernamesToFilter(),
-    p_from: startDate || monthStart(endDate),
-    p_to: endDate || null,
+    p_from: todayIST(),
+    p_to: null,
   })
 
   const [state, setState] = useState({ scRows: null, isLoading: true, error: null })
