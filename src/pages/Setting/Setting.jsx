@@ -137,7 +137,7 @@ function Setting() {
   }))
 
   const applyUsers = (data) => {
-    const list = normalizeUsers(data)
+    const list = normalizeUsers(data).sort((a, b) => a.fullName.trim().localeCompare(b.fullName.trim()))
     setUsers(list)
     const map = new Map()
     list.forEach(u => {

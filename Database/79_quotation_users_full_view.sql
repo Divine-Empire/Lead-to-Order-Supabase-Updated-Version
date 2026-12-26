@@ -25,11 +25,11 @@ UPDATE public.user_access SET role = 'user', updated_at = now()
  WHERE login_id IN (SELECT id FROM t_users)
    AND system_id = (SELECT id FROM public.app_catalog WHERE kind = 'system' AND key = 'lto');
 
--- Every normal page; the admin-only master pages stay closed.
+-- Every normal page plus Client Master and Item-Master; the other master pages stay closed.
 INSERT INTO public.user_grants (login_id, catalog_id)
 SELECT u.id, c.id FROM t_users u CROSS JOIN public.app_catalog c
  WHERE c.kind = 'page' AND c.system = 'lto' AND c.is_active
    AND c.key IN ('dashboard', 'leads', 'call-tracker', 'enquiry-tracker', 'quotation', 'series-quotation',
-                 'fos-enquiries', 'weekly-plan', 'field-sales-logs', 'report', 'master:client')
+                 'fos-enquiries', 'weekly-plan', 'field-sales-logs', 'report', 'master:client', 'master:items')
 ON CONFLICT DO NOTHING;
 COMMIT;
