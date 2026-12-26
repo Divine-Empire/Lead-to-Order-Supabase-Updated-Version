@@ -1,17 +1,33 @@
 "use client";
 
-import { useState, useEffect, useContext, useRef, useMemo } from "react";
+import { useState, useContext, useRef, useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { AuthContext } from "../../App";
 import supabase from "../../utils/supabase";
-import * as XLSX from "xlsx";
+import GroupCombobox from "../../components/GroupCombobox";
+import FormListsAlert from "../../components/FormListsAlert";
+import { FORM_CLIENTS_KEY, clientsOfGroup, findClient, uniqueSorted, useFormClients, useFormDropdowns } from "../../utils/formLists";
+import { changedValues, clearAutoFilled } from "../../utils/autoFill";
 import { resolveScAndCreForNewCompany, resolveGroupCrm, escapeLike } from "../../utils/scAssignment";
 import { getStateCodeFromName } from "../../utils/gstStateCodes";
 import useDialogBehavior from "../../components/useDialogBehavior";
 import useDuplicateOpenRecordsDialog from "../../components/DuplicateOpenRecordsDialog";
 import { fetchOpenRecordsForCompany } from "../../utils/openRecordsCheck";
 import { logDuplicateEnquiry } from "../../utils/duplicateLog";
-import { fetchContactsMap, syncClientContact } from "../../utils/clientContacts";
+import { fetchClientContacts, syncClientContact } from "../../utils/clientContacts";
+
+// xlsx is ~140 KB: loaded only when an Excel file is read or written.
+const loadXlsx = () => import("xlsx");
+
+const TEMPLATE_HEADERS = [
+  "Lead Receiver Name", "Lead Source*", "SC Name", "Group Name", "Company Name", "Person Name", "Person Number", "Location",
+  "Email Address", "State", "Address",
+  "Person 1 Name", "Person 1 Designation", "Person 1 Phone",
+  "Person 2 Name", "Person 2 Designation", "Person 2 Phone",
+  "Person 3 Name", "Person 3 Designation", "Person 3 Phone",
+  "Nature of Business(NOB)", "Sales Type", "GST Number", "Additional Notes",
+];
 
 // Generate next sequential lead numbers for bulk import
 const generateNextImportLeadNumbers = async (count) => {
@@ -161,8 +177,9 @@ function ExcelImportModal({ onClose, onSaved }) {
     setFileName(file.name);
 
     const reader = new FileReader();
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
+        const XLSX = await loadXlsx();
         const data = new Uint8Array(evt.target.result);
         const workbook = XLSX.read(data, { type: "array" });
         const sheet = workbook.Sheets[workbook.SheetNames[0]];
@@ -595,6 +612,43 @@ function ExcelImportModal({ onClose, onSaved }) {
   );
 }
 
+// scroll-mb keeps a focused field clear of the sticky Save bar.
+const inputClass = "w-full scroll-mb-24 rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none";
+const gridClass = "grid grid-cols-1 gap-x-4 gap-y-3 @md:grid-cols-2 @5xl:grid-cols-4";
+
+function Field({ id, label, required, className = "", children }) {
+  return (
+    <div className={className}>
+      <label htmlFor={id} className="mb-1 block text-sm font-medium text-foreground">
+        {label} {required && <span className="text-destructive">*</span>}
+      </label>
+      {children}
+    </div>
+  );
+}
+
+// px-2: browsers indent a select's text by 4px, so it lines up with px-3 inputs.
+function Select({ id, value, onChange, options, placeholder, required }) {
+  return (
+    <select id={id} value={value} onChange={onChange} required={required} className={`h-9 ${inputClass.replace("px-3", "px-2")}`}>
+      <option value="">{options ? placeholder : "Loading..."}</option>
+      {(options || []).map((o) => <option key={o} value={o}>{o}</option>)}
+    </select>
+  );
+}
+
+function Section({ title, action, children }) {
+  return (
+    <section className="space-y-3 p-4">
+      <div className="flex min-h-8 items-center justify-between">
+        <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
 // ─── Main Leads Component ─────────────────────────────────────────────────────
 function Leads() {
   const [searchParams] = useSearchParams();
@@ -635,66 +689,30 @@ function Leads() {
     creditLimit: "",
   });
 
-  const [receiverNames, setReceiverNames] = useState([]);
-  const [leadSources, setLeadSources] = useState([]);
+  // Both lists fill in behind the form; it can be typed into meanwhile.
+  const queryClient = useQueryClient();
+  const dropdownsQuery = useFormDropdowns();
+  const clientsQuery = useFormClients();
+  const dropdowns = dropdownsQuery.data;
+  const clients = clientsQuery.data;
 
-  // Client Master records state & Dropdown refs
-  const [clientMasterRecords, setClientMasterRecords] = useState([]);
-  // Persons of every client (uuid -> contacts) + the persons of the company
-  // currently picked in the form, for the "Pick contact person" selector.
-  const [contactsMap, setContactsMap] = useState(new Map());
+  // Persons of the company picked in the form, for the "Pick contact person" selector.
   const [companyContacts, setCompanyContacts] = useState([]);
-  
-  const [searchGroupName, setSearchGroupName] = useState(initialGroupName);
-  const [showGroupNameDropdown, setShowGroupNameDropdown] = useState(false);
-  const groupDropdownRef = useRef(null);
+  const pickedClientRef = useRef(null); // uuid; a late contacts reply for another company is dropped
+  // What the current company filled in (or Client Master, via the URL): taken back when the company changes.
+  const autoFilledRef = useRef({
+    phoneNumber: initialPhoneNumber,
+    salespersonName: initialPersonName,
+    location: initialLocation,
+    email: initialEmail,
+    state: initialState,
+    address: initialAddress,
+    gst: initialGst,
+    scName: initialScName,
+    groupName: initialGroupName,
+  });
 
-  const [searchCompanyName, setSearchCompanyName] = useState(initialCompanyName);
-  const [showCompanyDropdown, setShowCompanyDropdown] = useState(false);
-  const companyDropdownRef = useRef(null);
-
-  const [nextLeadNumber, setNextLeadNumber] = useState("");
-  const [creditDaysOptions, setCreditDaysOptions] = useState([]);
-  const [, setCreditLimitOptions] = useState([]);
-  const formAuthContext = useContext(AuthContext) || {};
-  const { showNotification = () => {}, currentUser = null } = formAuthContext;
-  const [designationOptions, setDesignationOptions] = useState([]);
-  const [nobOptions, setNobOptions] = useState([]);
-  const [stateOptions, setStateOptions] = useState([]);
-  const [salesTypeOptions, setSalesTypeOptions] = useState([]);
-
-  const [isLoadingData, setIsLoadingData] = useState(true);
-
-  useEffect(() => {
-    const fetchInitialData = async () => {
-      setIsLoadingData(true);
-      try {
-        await fetchDropdownData();
-        await fetchClientMasterData();
-        await generateNextLeadNumber();
-      } catch (error) {
-        console.error("Error during initial data fetch:", error);
-      } finally {
-        setIsLoadingData(false);
-      }
-    };
-
-    fetchInitialData();
-  }, []);
-
-  // Click outside handlers for Dropdowns
-  useEffect(() => {
-    const handleClickOutside = (event) => {
-      if (groupDropdownRef.current && !groupDropdownRef.current.contains(event.target)) {
-        setShowGroupNameDropdown(false);
-      }
-      if (companyDropdownRef.current && !companyDropdownRef.current.contains(event.target)) {
-        setShowCompanyDropdown(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  const { showNotification = () => {}, currentUser = null } = useContext(AuthContext) || {};
 
   // SC (and, for group companies, CRE) assignment for a brand-new company
   // used to be computed here via a useEffect writing to React state, gated
@@ -705,123 +723,6 @@ function Leads() {
   // (src/utils/scAssignment.js), right before the lto_client_master insert
   // that actually needs the value -- see handleSubmit.
 
-  const fetchDropdownData = async () => {
-    // Helper: fetch all values for a given category from the normalized dropdown table
-    const fetchCategory = (category) =>
-      supabase.from("lto_dropdown").select("value").eq("category", category);
-
-    try {
-      const [
-        { data: receiversData },
-        { data: sourcesData },
-        { data: statesData },
-        { data: creditDaysData },
-        { data: creditLimitsData },
-        { data: designationsData },
-        { data: nobsData },
-        { data: salesTypesData },
-      ] = await Promise.all([
-        fetchCategory("lead_receiver_name"),
-        fetchCategory("lead_source"),
-        fetchCategory("state"),
-        fetchCategory("credit_days"),
-        fetchCategory("credit_limit"),
-        fetchCategory("designation"),
-        fetchCategory("nob"),
-        fetchCategory("sales_type"),
-      ]);
-
-      const toValues = (arr) =>
-        (arr || []).map(r => r.value).filter(v => v && v.trim() !== "").sort();
-
-      setReceiverNames(toValues(receiversData));
-      setLeadSources(toValues(sourcesData));
-      setStateOptions(toValues(statesData));
-      setCreditDaysOptions(toValues(creditDaysData));
-      setCreditLimitOptions(toValues(creditLimitsData));
-      setDesignationOptions(toValues(designationsData));
-      setNobOptions(toValues(nobsData));
-      setSalesTypeOptions(toValues(salesTypesData));
-
-    } catch (error) {
-      console.error("Error fetching dropdown values:", error);
-      setReceiverNames(["John Smith", "Sarah Johnson", "Michael Brown"]);
-      setLeadSources(["Indiamart", "Justdial", "Social Media", "Website", "Referral", "Other"]);
-      setStateOptions(["Maharashtra", "Delhi", "Gujarat", "Karnataka", "Tamil Nadu"]);
-      setDesignationOptions(["Manager", "Director", "Proprietor"]);
-      setNobOptions(["Manufacturing", "Trading", "Service", "Retail"]);
-    }
-  };
-
-  const fetchClientMasterData = async () => {
-    try {
-      let allData = [];
-      let from = 0;
-      const step = 1000;
-      let fetchMore = true;
-
-      while (fetchMore) {
-        const { data, error } = await supabase
-          .from("lto_client_master")
-          .select("*")
-          .range(from, from + step - 1);
-        
-        if (error) throw error;
-        
-        if (data && data.length > 0) {
-          allData = [...allData, ...data];
-          from += step;
-          if (data.length < step) fetchMore = false;
-        } else {
-          fetchMore = false;
-        }
-      }
-
-      const relevantRecords = allData.filter((c) => c.isRelevant !== false);
-      setClientMasterRecords(relevantRecords);
-      setContactsMap(await fetchContactsMap());
-    } catch (error) {
-      console.error("Error fetching client_master records:", error);
-    }
-  };
-
-  const generateNextLeadNumber = async () => {
-    try {
-      const { data, error } = await supabase
-        .from("lto_leads")
-        .select("lead_no")
-        .not("lead_no", "is", null)
-        .order("created_at", { ascending: false })
-        .limit(1000);
-
-      if (error || !data || data.length === 0) {
-        setNextLeadNumber("LD-001");
-        return;
-      }
-
-      let maxNum = 0;
-      data.forEach((row) => {
-        const lastLeadNumber = row.lead_no;
-        if (lastLeadNumber && lastLeadNumber.startsWith("LD-")) {
-          const match = lastLeadNumber.match(/LD-(\d+)/);
-          if (match) {
-            const num = Number.parseInt(match[1], 10);
-            if (num > maxNum) maxNum = num;
-          }
-        }
-      });
-
-      if (maxNum > 0) {
-        setNextLeadNumber(`LD-${String(maxNum + 1).padStart(3, "0")}`);
-      } else {
-        setNextLeadNumber("LD-001");
-      }
-    } catch (error) {
-      console.error("Error fetching next lead number:", error);
-      setNextLeadNumber("LD-001");
-    }
-  };
-
   const handleChange = (e) => {
     const { id, value } = e.target;
     setFormData((prevData) => ({
@@ -830,98 +731,65 @@ function Leads() {
     }));
   };
 
-  // Group Names extracted from client_master (where isRelevant = true).
-  // Memoized -- these don't depend on the search text at all, so without
-  // this they were re-derived from the full clientMasterRecords array on
-  // every render, including every keystroke in the group/company search
-  // boxes below (which only need to re-filter the already-deduped list).
-  const availableGroupNames = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          clientMasterRecords
-            .map((c) => c.company_group_name)
-            .filter(Boolean)
-            .map((g) => g.trim())
-        )
-      ).sort(),
-    [clientMasterRecords]
-  );
+  const groupNames = useMemo(() => uniqueSorted((clients || []).map((c) => c.company_group_name)), [clients]);
 
-  const filteredGroupNames = availableGroupNames.filter((name) =>
-    name.toLowerCase().includes(searchGroupName.toLowerCase())
-  );
+  // Companies of the selected group (all of them when no group is selected).
+  const availableCompanyRecords = useMemo(() => clientsOfGroup(clients, formData.groupName), [clients, formData.groupName]);
+  const companyNames = useMemo(() => uniqueSorted(availableCompanyRecords.map((c) => c.company_name)), [availableCompanyRecords]);
 
-  // Companies matching selected group from client_master (or all relevant companies if no group selected)
-  const availableCompanyRecords = useMemo(
-    () =>
-      formData.groupName
-        ? clientMasterRecords.filter(
-            (c) =>
-              c.company_group_name &&
-              c.company_group_name.toLowerCase().trim() === formData.groupName.toLowerCase().trim()
-          )
-        : clientMasterRecords,
-    [clientMasterRecords, formData.groupName]
-  );
-
-  const availableCompanyNames = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          availableCompanyRecords
-            .map((c) => c.company_name)
-            .filter(Boolean)
-            .map((cn) => cn.trim())
-        )
-      ).sort(),
-    [availableCompanyRecords]
-  );
-
-  const filteredCompanyNames = availableCompanyNames.filter((name) =>
-    name.toLowerCase().includes(searchCompanyName.toLowerCase())
-  );
-
-  const handleSelectGroup = (groupName) => {
+  // Call when the company changes: returns the form without the previous company's details.
+  const dropPickedCompany = () => {
+    const auto = autoFilledRef.current;
+    pickedClientRef.current = null;
+    autoFilledRef.current = {};
     setCompanyContacts([]);
-    setFormData((prev) => ({ ...prev, groupName, companyName: "" }));
-    setSearchGroupName(groupName);
-    setSearchCompanyName("");
-    setShowGroupNameDropdown(false);
+    return {
+      ...clearAutoFilled(formData, auto),
+      contactPersons: formData.contactPersons.map((p) => clearAutoFilled(p, { name: auto.salespersonName, number: auto.phoneNumber })),
+    };
   };
 
-  const handleSelectCompany = (compName) => {
-    setSearchCompanyName(compName);
-    setShowCompanyDropdown(false);
+  const handleSelectGroup = (groupName) => {
+    if (groupName) setFormData({ ...dropPickedCompany(), groupName, companyName: "" });
+    else setFormData((prev) => ({ ...prev, groupName: "" }));
+  };
 
-    // Auto populate details from client_master if available
-    const matchedRecord = availableCompanyRecords.find(
-      (c) => (c.company_name || "").toLowerCase().trim() === compName.toLowerCase().trim()
-    );
+  const handleTypeCompany = (companyName) => setFormData({ ...dropPickedCompany(), companyName });
+
+  const handleSelectCompany = async (companyName) => {
+    const client = findClient(availableCompanyRecords, companyName);
+    const base = { ...dropPickedCompany(), companyName };
+    if (!client) {
+      setFormData(base);
+      return;
+    }
+
+    const details = changedValues({
+      groupName: client.company_group_name?.trim(),
+      state: client.state,
+      address: client.billing_address,
+      gst: client.gst_number,
+      scName: client.sc_name,
+      creditDays: client.credit_days && String(client.credit_days),
+      creditLimit: client.credit_limit && String(client.credit_limit),
+    }, base);
+    autoFilledRef.current = details;
+    setFormData({ ...base, ...details });
 
     // Persons of this company: the primary one prefills the form, the rest
     // are offered in the "Pick contact person" selector.
-    const people = (matchedRecord && contactsMap.get(matchedRecord.uuid)) || [];
-    setCompanyContacts(people);
-    const primary = people[0];
-
-    setFormData((prev) => ({
-      ...prev,
-      companyName: compName,
-      groupName: matchedRecord?.company_group_name || prev.groupName,
-      salespersonName: primary?.person_name || prev.salespersonName,
-      phoneNumber: primary?.mobile || prev.phoneNumber,
-      email: primary?.email || prev.email,
-      state: matchedRecord?.state || prev.state,
-      address: matchedRecord?.billing_address || prev.address,
-      gst: matchedRecord?.gst_number || prev.gst,
-      scName: matchedRecord?.sc_name || prev.scName,
-      creditDays: matchedRecord?.credit_days ? String(matchedRecord.credit_days) : prev.creditDays,
-      creditLimit: matchedRecord?.credit_limit ? String(matchedRecord.credit_limit) : prev.creditLimit,
-    }));
-
-    if (matchedRecord?.company_group_name) {
-      setSearchGroupName(matchedRecord.company_group_name);
+    pickedClientRef.current = client.uuid;
+    try {
+      const people = await fetchClientContacts(client.uuid);
+      if (pickedClientRef.current !== client.uuid) return;
+      setCompanyContacts(people);
+      const person = changedValues({ salespersonName: people[0]?.person_name, phoneNumber: people[0]?.mobile, email: people[0]?.email }, base);
+      autoFilledRef.current = { ...autoFilledRef.current, ...person };
+      // Leave alone whatever was typed while the request was running.
+      setFormData((prev) => ({ ...prev, ...Object.fromEntries(Object.entries(person).filter(([key]) => prev[key] === base[key])) }));
+    } catch (error) {
+      console.error("Error fetching client contacts:", error);
+      if (pickedClientRef.current === client.uuid) showNotification("Could not load this company's contact persons. Please type them in.", "error");
     }
   };
 
@@ -929,12 +797,9 @@ function Leads() {
   const handlePickContact = (idx) => {
     const person = companyContacts[Number(idx)];
     if (!person) return;
-    setFormData((prev) => ({
-      ...prev,
-      salespersonName: person.person_name || "",
-      phoneNumber: person.mobile || "",
-      email: person.email || "",
-    }));
+    const values = { salespersonName: person.person_name || "", phoneNumber: person.mobile || "", email: person.email || "" };
+    autoFilledRef.current = { ...autoFilledRef.current, ...values };
+    setFormData((prev) => ({ ...prev, ...values }));
   };
 
   const handleContactPersonChange = (index, field, value) => {
@@ -965,6 +830,20 @@ function Leads() {
       ...formData,
       contactPersons: updatedContactPersons,
     });
+  };
+
+  const downloadTemplate = async () => {
+    try {
+      const XLSX = await loadXlsx();
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.aoa_to_sheet([TEMPLATE_HEADERS]);
+      ws["!cols"] = TEMPLATE_HEADERS.map(() => ({ wch: 24 }));
+      XLSX.utils.book_append_sheet(wb, ws, "Lead Import Template");
+      XLSX.writeFile(wb, "Lead_Import_Template.xlsx");
+    } catch (error) {
+      console.error("Template download failed:", error);
+      showNotification("Could not create the template. Refresh the page and try again.", "error");
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -1103,6 +982,7 @@ function Leads() {
           if (cmInsertErr) {
             console.error("Error inserting into client_master:", cmInsertErr);
           } else {
+            queryClient.invalidateQueries({ queryKey: FORM_CLIENTS_KEY });
             await syncClientContact(newClientRow?.uuid, { name: formData.salespersonName, mobile: formData.phoneNumber, email: formData.email });
           }
         }
@@ -1130,8 +1010,7 @@ function Leads() {
       );
 
       // 2. Fetch freshest lead number right before insert to prevent duplicate key error
-      const freshNumbers = await generateNextImportLeadNumbers(1);
-      const authoritiveLeadNo = freshNumbers && freshNumbers.length > 0 ? freshNumbers[0] : nextLeadNumber;
+      const [authoritiveLeadNo] = await generateNextImportLeadNumbers(1);
 
       const leadData = {
         created_at: createdAtDate.toISOString(),
@@ -1226,7 +1105,6 @@ function Leads() {
       }
 
       showNotification(`Lead created successfully! Lead No: ${authoritiveLeadNo}`, "success");
-      showNotification(`Lead created successfully! Lead No: ${authoritiveLeadNo}`, "success");
       setFormData({
         receiverName: "",
         source: "",
@@ -1249,11 +1127,7 @@ function Leads() {
         scName: "",
         groupName: "",
       });
-      setSearchGroupName("");
-      setSearchCompanyName("");
-
-      await fetchClientMasterData();
-      await generateNextLeadNumber();
+      dropPickedCompany();
     } catch (error) {
       console.error("Error submitting lead:", error);
       showNotification("Error creating lead: " + error.message, "error");
@@ -1262,31 +1136,17 @@ function Leads() {
     }
   };
 
-  if (isLoadingData) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh] gap-3" role="status">
-        <div className="w-10 h-10 border-2 border-brand-200 border-t-primary rounded-full animate-spin" aria-hidden="true"></div>
-        <p className="text-sm text-muted-foreground">Loading dropdowns and form data...</p>
-      </div>
-    );
-  }
-
   return (
-    <div className="mx-auto w-full py-1 px-2">
+    <div className="@container w-full">
       {duplicateDialog}
       {showImportModal && (
         <ExcelImportModal
           onClose={() => setShowImportModal(false)}
-          onSaved={(gName) => {
-            if (gName) {
-              setFormData((prev) => ({ ...prev, groupName: gName }));
-              setSearchGroupName(gName);
-            }
-          }}
+          onSaved={() => queryClient.invalidateQueries({ queryKey: FORM_CLIENTS_KEY })}
         />
       )}
 
-      <div className="max-w-5xl mx-auto bg-card rounded-lg border">
+      <div className="rounded-lg border bg-card">
         <div className="px-4 py-3 border-b flex items-center justify-between flex-wrap gap-2">
           <div>
             <h2 className="text-base font-semibold text-foreground">New Lead</h2>
@@ -1295,39 +1155,7 @@ function Leads() {
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={() => {
-                const wb = XLSX.utils.book_new();
-                const HEADERS = [
-                  "Lead Receiver Name",
-                  "Lead Source*",
-                  "SC Name",
-                  "Group Name",
-                  "Company Name",
-                  "Person Name",
-                  "Person Number",
-                  "Location",
-                  "Email Address",
-                  "State",
-                  "Address",
-                  "Person 1 Name",
-                  "Person 1 Designation",
-                  "Person 1 Phone",
-                  "Person 2 Name",
-                  "Person 2 Designation",
-                  "Person 2 Phone",
-                  "Person 3 Name",
-                  "Person 3 Designation",
-                  "Person 3 Phone",
-                  "Nature of Business(NOB)",
-                  "Sales Type",
-                  "GST Number",
-                  "Additional Notes",
-                ];
-                const ws = XLSX.utils.aoa_to_sheet([HEADERS]);
-                ws["!cols"] = HEADERS.map(() => ({ wch: 24 }));
-                XLSX.utils.book_append_sheet(wb, ws, "Lead Import Template");
-                XLSX.writeFile(wb, "Lead_Import_Template.xlsx");
-              }}
+              onClick={downloadTemplate}
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-input bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent"
             >
               <svg aria-hidden="true" className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1348,402 +1176,129 @@ function Leads() {
           </div>
         </div>
 
+        <FormListsAlert queries={[dropdownsQuery, clientsQuery]} />
+
         <form onSubmit={handleSubmit}>
-          <div className="p-4 space-y-3">
-            
-            {/* Row 1: 2 Fields */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-1">
-                <label htmlFor="receiverName" className="block text-sm font-medium text-foreground">
-                  Lead Receiver Name <span className="text-destructive">*</span>
-                </label>
-                <select
-                  id="receiverName"
-                  value={formData.receiverName}
-                  onChange={handleChange}
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                  required
-                >
-                  <option value="">Select receiver</option>
-                  {receiverNames.map((name, index) => (
-                    <option key={index} value={name}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
+          <div className="divide-y">
+            <Section title="Lead">
+              <div className={gridClass}>
+                <Field id="receiverName" label="Lead Receiver Name" required>
+                  <Select id="receiverName" value={formData.receiverName} onChange={handleChange} options={dropdowns?.lead_receiver_name} placeholder="Select receiver" required />
+                </Field>
+                <Field id="source" label="Lead Source" required>
+                  <Select id="source" value={formData.source} onChange={handleChange} options={dropdowns?.lead_source} placeholder="Select source" required />
+                </Field>
+                <Field id="salesType" label="Sales Type" required>
+                  <Select id="salesType" value={formData.salesType} onChange={handleChange} options={dropdowns?.sales_type} placeholder="Select sales type" required />
+                </Field>
+                <Field id="nob" label="Nature of Business (NOB)" required>
+                  <Select id="nob" value={formData.nob} onChange={handleChange} options={dropdowns?.nob} placeholder="Select nature of business" required />
+                </Field>
               </div>
+            </Section>
 
-              <div className="space-y-1">
-                <label htmlFor="source" className="block text-sm font-medium text-foreground">
-                  Lead Source <span className="text-destructive">*</span>
-                </label>
-                <select
-                  id="source"
-                  value={formData.source}
-                  onChange={handleChange}
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                  required
-                >
-                  <option value="">Select source</option>
-                  {leadSources.map((source, index) => (
-                    <option key={index} value={source}>
-                      {source}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Row 2: Group Name, Company Name, Person Number */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              
-              {/* Group Name (Input search dropdown - select from client_master existing relevant groups) */}
-              <div className="space-y-1 relative" ref={groupDropdownRef}>
-                <label htmlFor="groupName" className="block text-sm font-medium text-foreground">
-                  Group Name <span className="text-destructive">*</span>
-                </label>
-                <div className="relative">
-                  <input
-                    type="text"
+            <Section title="Company">
+              <div className={gridClass}>
+                <Field id="groupName" label="Group Name" required>
+                  <GroupCombobox
                     id="groupName"
-                    value={searchGroupName}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setSearchGroupName(val);
-                      if (!val) {
-                        setFormData((prev) => ({ ...prev, groupName: "" }));
-                      }
-                      setShowGroupNameDropdown(true);
-                    }}
-                    onFocus={() => setShowGroupNameDropdown(true)}
-                    onBlur={() => {
-                      setTimeout(() => {
-                        if (searchGroupName !== formData.groupName) {
-                          setSearchGroupName(formData.groupName || "");
-                        }
-                      }, 200);
-                    }}
-                    className="h-9 w-full rounded-md border border-input bg-card pl-3 pr-8 text-sm focus:border-primary focus:outline-none"
-                    placeholder="Search or select Group"
-                  />
-                  <div className="absolute inset-y-0 right-0 flex items-center pr-2 pointer-events-none text-muted-foreground">
-                    <svg aria-hidden="true" className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                    </svg>
-                  </div>
-                </div>
-                {showGroupNameDropdown && (
-                  <div className="absolute z-50 w-full mt-1 bg-popover border rounded-md shadow-lg max-h-56 overflow-y-auto">
-                    {filteredGroupNames.length > 0 ? (
-                      filteredGroupNames.map((name, index) => (
-                        <div
-                          key={index}
-                          className={`px-3 py-2 cursor-pointer hover:bg-primary/5 text-sm transition-colors border-b border-gray-50 last:border-0 ${
-                            formData.groupName === name ? 'bg-primary/5 text-primary font-medium' : 'text-gray-700'
-                          }`}
-                          onMouseDown={(e) => { e.preventDefault(); handleSelectGroup(name); }}
-                        >
-                          {name}
-                        </div>
-                      ))
-                    ) : (
-                      <div className="px-3 py-2 text-xs text-muted-foreground italic">No matching relevant group found</div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Company Name (Options matching selected group, allow entering new company) */}
-              <div className="space-y-1 relative" ref={companyDropdownRef}>
-                <label htmlFor="companyName" className="block text-sm font-medium text-foreground">
-                  Company Name <span className="text-destructive">*</span>
-                </label>
-                <div className="relative">
-                  <input
-                    type="text"
-                    id="companyName"
-                    value={searchCompanyName}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setSearchCompanyName(val);
-                      setFormData((prev) => ({ ...prev, companyName: val }));
-                      setShowCompanyDropdown(true);
-                    }}
-                    onFocus={() => setShowCompanyDropdown(true)}
-                    className="h-9 w-full rounded-md border border-input bg-card pl-3 pr-8 text-sm focus:border-primary focus:outline-none"
-                    placeholder="Enter or select Company Name"
+                    value={formData.groupName}
+                    options={groupNames}
+                    onChange={handleSelectGroup}
+                    allowCreate={false}
+                    placeholder="Search or select group"
+                    emptyText={clients ? "No groups found" : "Loading groups..."}
+                    noMatchText="No matching group found"
                     required
                   />
-                  <div className="absolute inset-y-0 right-0 flex items-center pr-2 pointer-events-none text-muted-foreground">
-                    <svg aria-hidden="true" className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                    </svg>
-                  </div>
-                </div>
-                {showCompanyDropdown && (
-                  <div className="absolute z-50 w-full mt-1 bg-popover border rounded-md shadow-lg max-h-56 overflow-y-auto">
-                    {filteredCompanyNames.length > 0 ? (
-                      filteredCompanyNames.map((company, index) => (
-                        <div
-                          key={index}
-                          className={`px-3 py-2 cursor-pointer hover:bg-primary/5 text-sm transition-colors border-b border-gray-50 last:border-0 ${
-                            formData.companyName === company ? 'bg-primary/5 text-primary font-medium' : 'text-gray-700'
-                          }`}
-                          onMouseDown={(e) => { e.preventDefault(); handleSelectCompany(company); }}
-                        >
-                          {company}
-                        </div>
-                      ))
-                    ) : (
-                      <div className="px-3 py-2 text-xs text-warning-foreground font-medium bg-warning/5">
-                        No company found for group. Type new company to add.
-                      </div>
-                    )}
-                  </div>
-                )}
+                </Field>
+                <Field id="companyName" label="Company Name" required>
+                  <GroupCombobox
+                    id="companyName"
+                    value={formData.companyName}
+                    options={companyNames}
+                    onChange={handleSelectCompany}
+                    onType={handleTypeCompany}
+                    allowCreate={false}
+                    placeholder="Select or type a new company"
+                    emptyText={clients ? "No company in this group yet. Type a new one to add it." : "Loading companies..."}
+                    noMatchText="Not in the list. It will be added as a new company."
+                    required
+                  />
+                </Field>
+                <Field id="state" label="State">
+                  <Select id="state" value={formData.state} onChange={handleChange} options={dropdowns?.state} placeholder="Select state" />
+                </Field>
+                <Field id="gst" label="GST Number">
+                  <input id="gst" value={formData.gst} onChange={handleChange} className={`h-9 ${inputClass}`} placeholder="GST number" />
+                </Field>
+                <Field id="address" label="Address" className="@md:col-span-2">
+                  <textarea id="address" value={formData.address} onChange={handleChange} className={`resize-none py-2 ${inputClass}`} placeholder="Enter complete address" rows="2" />
+                </Field>
+                <Field id="creditDays" label="Credit Days">
+                  <Select id="creditDays" value={formData.creditDays} onChange={handleChange} options={dropdowns?.credit_days} placeholder="Select credit days" />
+                </Field>
+                <Field id="creditLimit" label="Credit Limit">
+                  <input
+                    type="number"
+                    step="1"
+                    min="0"
+                    id="creditLimit"
+                    value={formData.creditLimit}
+                    onChange={(e) => {
+                      if (/^\d*$/.test(e.target.value)) handleChange(e);
+                    }}
+                    className={`h-9 ${inputClass}`}
+                    placeholder="Enter whole number"
+                  />
+                </Field>
               </div>
+            </Section>
 
-              <div className="space-y-1">
-                <label htmlFor="phoneNumber" className="block text-sm font-medium text-foreground">
-                  Person Number <span className="text-destructive">*</span>
-                </label>
-                <input
-                  id="phoneNumber"
-                  value={formData.phoneNumber}
-                  onChange={handleChange}
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                  placeholder="Enter phone number"
-                  required
-                />
-              </div>
-
-            </div>
-
-            {/* Row 3: 3 Fields */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="space-y-1">
-                <label htmlFor="salespersonName" className="block text-sm font-medium text-foreground">
-                  Person Name <span className="text-destructive">*</span>
-                </label>
-                <input
-                  id="salespersonName"
-                  value={formData.salespersonName}
-                  onChange={handleChange}
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                  placeholder="Enter person name"
-                  required
-                />
-                {companyContacts.length > 1 && (
-                  <select
-                    aria-label="Pick contact person"
-                    value=""
-                    onChange={(e) => handlePickContact(e.target.value)}
-                    className="h-8 w-full rounded-md border border-input bg-card px-2 text-xs text-muted-foreground focus:border-primary focus:outline-none"
-                  >
-                    <option value="">Pick another contact person ({companyContacts.length})</option>
-                    {companyContacts.map((c, i) => (
-                      <option key={i} value={i}>{[c.person_name, c.mobile].filter(Boolean).join(" - ")}{c.is_primary ? " (primary)" : ""}</option>
-                    ))}
-                  </select>
-                )}
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="location" className="block text-sm font-medium text-foreground">
-                  Location
-                </label>
-                <input
-                  id="location"
-                  value={formData.location}
-                  onChange={handleChange}
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                  placeholder="Enter location"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="email" className="block text-sm font-medium text-foreground">
-                  Email Address <span className="text-xs text-muted-foreground">(Optional)</span>
-                </label>
-                <input
-                  id="email"
-                  type="email"
-                  value={formData.email}
-                  onChange={handleChange}
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                  placeholder="Enter email address"
-                />
-              </div>
-            </div>
-
-            {/* Row 4: 3 Fields */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="space-y-1">
-                <label htmlFor="state" className="block text-sm font-medium text-foreground">
-                  State
-                </label>
-                <select
-                  id="state"
-                  value={formData.state}
-                  onChange={handleChange}
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
+            <Section
+              title="Contact"
+              action={formData.contactPersons.length < 3 && (
+                <button
+                  type="button"
+                  onClick={addContactPerson}
+                  className="inline-flex h-8 items-center rounded-md border border-primary/30 px-3 text-xs font-medium text-primary transition-colors hover:bg-accent hover:text-accent-foreground"
                 >
-                  <option value="">Select state</option>
-                  {stateOptions.map((state, index) => (
-                    <option key={index} value={state}>
-                      {state}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="gst" className="block text-sm font-medium text-foreground">
-                  GST Number
-                </label>
-                <input
-                  id="gst"
-                  value={formData.gst}
-                  onChange={handleChange}
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                  placeholder="GST number"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="salesType" className="block text-sm font-medium text-foreground">
-                  Sales Type <span className="text-destructive">*</span>
-                </label>
-                <select
-                  id="salesType"
-                  value={formData.salesType}
-                  onChange={handleChange}
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                  required
-                >
-                  <option value="">Select sales type</option>
-                  {salesTypeOptions.map((option, index) => (
-                    <option key={index} value={option}>
-                      {option}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Row 5: 3 Fields */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="space-y-1">
-                <label htmlFor="nob" className="block text-sm font-medium text-foreground">
-                  Nature of Business (NOB) <span className="text-destructive">*</span>
-                </label>
-                <select
-                  id="nob"
-                  value={formData.nob}
-                  onChange={handleChange}
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                  required
-                >
-                  <option value="">Select nature of business</option>
-                  {nobOptions.map((option, index) => (
-                    <option key={index} value={option}>
-                      {option}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="creditDays" className="block text-sm font-medium text-foreground">
-                  Credit Days
-                </label>
-                <select
-                  id="creditDays"
-                  value={formData.creditDays}
-                  onChange={handleChange}
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                >
-                  <option value="">Select credit days</option>
-                  {creditDaysOptions.map((option, index) => (
-                    <option key={index} value={option}>
-                      {option}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="creditLimit" className="block text-sm font-medium text-foreground">
-                  Credit Limit
-                </label>
-                <input
-                  type="number"
-                  step="1"
-                  min="0"
-                  id="creditLimit"
-                  value={formData.creditLimit}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === "" || /^\d+$/.test(val)) {
-                      handleChange({ target: { id: "creditLimit", value: val } });
-                    }
-                  }}
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                  placeholder="Enter whole number"
-                />
-              </div>
-            </div>
-
-            {/* Row 6: Address & Additional Notes */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-1">
-                <label htmlFor="address" className="block text-sm font-medium text-foreground">
-                  Address
-                </label>
-                <textarea
-                  id="address"
-                  value={formData.address}
-                  onChange={handleChange}
-                  className="w-full resize-none rounded-md border border-input bg-card px-3 py-2 text-sm focus:border-primary focus:outline-none"
-                  placeholder="Enter complete address"
-                  rows="2"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="notes" className="block text-sm font-medium text-foreground">
-                  Additional Notes
-                </label>
-                <textarea
-                  id="notes"
-                  value={formData.notes}
-                  onChange={handleChange}
-                  className="w-full resize-none rounded-md border border-input bg-card px-3 py-2 text-sm focus:border-primary focus:outline-none"
-                  placeholder="Enter any additional information"
-                  rows="2"
-                />
-              </div>
-            </div>
-
-            {/* Contact Person Details Section */}
-            <div className="space-y-3 pt-2">
-              <div className="flex justify-between items-center border-b pb-1.5">
-                <h3 className="text-sm font-semibold text-foreground">Contact Person Details</h3>
-                {formData.contactPersons.length < 3 && (
-                  <button
-                    type="button"
-                    onClick={addContactPerson}
-                    className="inline-flex h-8 items-center rounded-md border border-primary/30 px-3 text-xs font-medium text-primary transition-colors hover:bg-accent hover:text-accent-foreground"
-                  >
-                    Add Person
-                  </button>
-                )}
+                  Add Person
+                </button>
+              )}
+            >
+              <div className={gridClass}>
+                <Field id="salespersonName" label="Person Name" required>
+                  <input id="salespersonName" value={formData.salespersonName} onChange={handleChange} className={`h-9 ${inputClass}`} placeholder="Enter person name" required />
+                  {companyContacts.length > 1 && (
+                    <select
+                      aria-label="Pick contact person"
+                      value=""
+                      onChange={(e) => handlePickContact(e.target.value)}
+                      className="mt-1 h-8 w-full rounded-md border border-input bg-card px-2 text-xs text-muted-foreground focus:border-primary focus:outline-none"
+                    >
+                      <option value="">Pick another contact person ({companyContacts.length})</option>
+                      {companyContacts.map((c, i) => (
+                        <option key={i} value={i}>{[c.person_name, c.mobile].filter(Boolean).join(" - ")}{c.is_primary ? " (primary)" : ""}</option>
+                      ))}
+                    </select>
+                  )}
+                </Field>
+                <Field id="phoneNumber" label="Person Number" required>
+                  <input id="phoneNumber" type="tel" value={formData.phoneNumber} onChange={handleChange} className={`h-9 ${inputClass}`} placeholder="Enter phone number" required />
+                </Field>
+                <Field id="email" label="Email Address">
+                  <input id="email" type="email" value={formData.email} onChange={handleChange} className={`h-9 ${inputClass}`} placeholder="Enter email address" />
+                </Field>
+                <Field id="location" label="Location">
+                  <input id="location" value={formData.location} onChange={handleChange} className={`h-9 ${inputClass}`} placeholder="Enter location" />
+                </Field>
               </div>
 
               {formData.contactPersons.map((person, index) => (
-                <div key={index} className="border rounded-lg p-3 bg-secondary/50">
-                  <div className="flex justify-between items-center mb-2">
-                    <h4 className="text-xs font-semibold text-foreground">Person {index + 1}</h4>
+                <div key={index} className="rounded-lg border bg-secondary/50 p-3">
+                  <div className="mb-2 flex items-center justify-between">
+                    <h4 className="text-xs font-semibold text-foreground">Contact Person {index + 1}</h4>
                     {index > 0 && (
                       <button
                         type="button"
@@ -1754,50 +1309,27 @@ function Leads() {
                       </button>
                     )}
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    <div className="space-y-1">
-                      <label htmlFor={`person-${index}-name`} className="block text-sm font-medium text-foreground">Name</label>
-                      <input
-                        id={`person-${index}-name`}
-                        value={person.name}
-                        onChange={(e) => handleContactPersonChange(index, "name", e.target.value)}
-                        className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                        placeholder="Contact name"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label htmlFor={`person-${index}-designation`} className="block text-sm font-medium text-foreground">Designation</label>
-                      <select
-                        id={`person-${index}-designation`}
-                        value={person.designation}
-                        onChange={(e) => handleContactPersonChange(index, "designation", e.target.value)}
-                        className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                      >
-                        <option value="">Select designation</option>
-                        {designationOptions.map((designation, idx) => (
-                          <option key={idx} value={designation}>
-                            {designation}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="space-y-1">
-                      <label htmlFor={`person-${index}-number`} className="block text-sm font-medium text-foreground">Phone Number</label>
-                      <input
-                        id={`person-${index}-number`}
-                        value={person.number}
-                        onChange={(e) => handleContactPersonChange(index, "number", e.target.value)}
-                        className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                        placeholder="Contact number"
-                      />
-                    </div>
+                  <div className="grid grid-cols-1 gap-3 @xl:grid-cols-3">
+                    <Field id={`person-${index}-name`} label="Name">
+                      <input id={`person-${index}-name`} value={person.name} onChange={(e) => handleContactPersonChange(index, "name", e.target.value)} className={`h-9 ${inputClass}`} placeholder="Contact name" />
+                    </Field>
+                    <Field id={`person-${index}-designation`} label="Designation">
+                      <Select id={`person-${index}-designation`} value={person.designation} onChange={(e) => handleContactPersonChange(index, "designation", e.target.value)} options={dropdowns?.designation} placeholder="Select designation" />
+                    </Field>
+                    <Field id={`person-${index}-number`} label="Phone Number">
+                      <input id={`person-${index}-number`} type="tel" value={person.number} onChange={(e) => handleContactPersonChange(index, "number", e.target.value)} className={`h-9 ${inputClass}`} placeholder="Contact number" />
+                    </Field>
                   </div>
                 </div>
               ))}
-            </div>
 
+              <Field id="notes" label="Additional Notes">
+                <textarea id="notes" value={formData.notes} onChange={handleChange} className={`resize-none py-2 ${inputClass}`} placeholder="Enter any additional information" rows="2" />
+              </Field>
+            </Section>
           </div>
-          <div className="p-4 border-t flex justify-end">
+
+          <div className="sticky -bottom-4 z-10 flex justify-end rounded-b-lg border-t bg-card px-4 py-3 md:-bottom-6">
             <button
               type="submit"
               disabled={isSubmitting}

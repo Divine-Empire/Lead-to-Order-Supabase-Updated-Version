@@ -18,17 +18,16 @@ async function fetchPageWithRetry(buildQuery, start, end, attempts = 3) {
 // latency per request, sequentially paging through tens of thousands of rows
 // would take tens of seconds end to end. Firing BATCH_SIZE requests per round
 // cuts that to roughly (page count / BATCH_SIZE) round trips instead of
-// (page count).
-export async function fetchAllRows(buildQuery) {
+// (page count). batchSize: pass the expected page count to avoid empty requests.
+export async function fetchAllRows(buildQuery, batchSize = 8) {
     const step = 1000;
-    const BATCH_SIZE = 8;
     let allRows = [];
     let from = 0;
     let done = false;
     let lastError = null;
 
     while (!done) {
-        const batch = Array.from({ length: BATCH_SIZE }, (_, i) => {
+        const batch = Array.from({ length: batchSize }, (_, i) => {
             const start = from + i * step;
             return fetchPageWithRetry(buildQuery, start, start + step - 1);
         });
@@ -47,7 +46,7 @@ export async function fetchAllRows(buildQuery) {
                 done = true; // empty page -- definitely past the end
             }
         }
-        from += BATCH_SIZE * step;
+        from += batchSize * step;
     }
     return { data: allRows, error: lastError };
 }

@@ -1,6 +1,7 @@
 "use client"
 
-import { useState, useEffect, useContext } from "react"
+import { useState, useContext, useMemo, useRef } from "react"
+import { useQueryClient } from "@tanstack/react-query"
 import { AuthContext } from "../../App"
 import useDuplicateOpenRecordsDialog from "../../components/DuplicateOpenRecordsDialog"
 import { fetchOpenRecordsForCompany } from "../../utils/openRecordsCheck"
@@ -8,11 +9,14 @@ import { logDuplicateEnquiry } from "../../utils/duplicateLog"
 import useDialogBehavior from "../../components/useDialogBehavior"
 import supabase from "../../utils/supabase"
 import ItemNameInput from "../../components/ItemNameInput";
-import { TABLES, COLUMNS } from "../../constants/dbSchema"
+import GroupCombobox from "../../components/GroupCombobox"
+import FormListsAlert from "../../components/FormListsAlert"
+import { FORM_CLIENTS_KEY, clientsOfGroup, findClient, uniqueSorted, useFormClients, useFormDropdowns } from "../../utils/formLists"
+import { changedValues, clearAutoFilled } from "../../utils/autoFill"
 import { resolveScAndCreForNewCompany, resolveGroupCrm, escapeLike } from "../../utils/scAssignment"
 import SearchableDropdown from "../../components/SearchableDropdown"
 import { toDbPersons } from "../../utils/assignToPerson"
-import { fetchContactsMap, syncClientContact } from "../../utils/clientContacts"
+import { fetchClientContacts, syncClientContact } from "../../utils/clientContacts"
 
 const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = null }) => {
   const { showNotification = () => {}, currentUser = null } = useContext(AuthContext) || {}
@@ -24,29 +28,23 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
       console.error("Error closing form:", error)
     }
   }, { autoFocus: false })
-  const [leadSources, setLeadSources] = useState([])
-  const [enquiryStates, setEnquiryStates] = useState([])
-  const [nobOptions, setNobOptions] = useState([])
-  const [salesTypes, setSalesTypes] = useState([])
-  const [enquiryApproachOptions, setEnquiryApproachOptions] = useState([])
-  const [companyOptions, setCompanyOptions] = useState([])
-  const [companyDetailsMap, setCompanyDetailsMap] = useState({})
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [receiverOptions, setReceiverOptions] = useState([])
-  const [assignToProjectOptions, setAssignToProjectOptions] = useState([])
-  const [showCompanyDropdown, setShowCompanyDropdown] = useState(false)
-  const [filteredCompanies, setFilteredCompanies] = useState([])
-  const [groupOptions, setGroupOptions] = useState([])
-  const [clientMasterRecords, setClientMasterRecords] = useState([])
-  // Persons of every client (uuid -> contacts) + those of the selected company.
-  const [contactsMap, setContactsMap] = useState(new Map())
+  // Lists fill in behind the form (cached, shared with the New Lead form).
+  const queryClient = useQueryClient()
+  const dropdownsQuery = useFormDropdowns()
+  const clientsQuery = useFormClients()
+  const dropdowns = dropdownsQuery.data
+  const clients = clientsQuery.data
+  // Persons of the selected company.
   const [companyContacts, setCompanyContacts] = useState([])
+  const pickedClientRef = useRef(null) // uuid; a late contacts reply for another company is dropped
+  // What the current company filled in: taken back when the company changes.
+  const autoFilledRef = useRef(initialData || {})
 
   // Prefill forwarded from Client Master's "Enquiry" action button (via
   // EnquiryTracker.jsx's `newEnquiryPrefill`) -- only present when this form
   // was opened from there, otherwise every field starts blank as before.
   const [newCallTrackerData, setNewCallTrackerData] = useState({
-    enquiryNo: "",
     leadSource: "",
     scName: initialData?.scName || "",
     crmName: initialData?.crmName || "",
@@ -75,251 +73,70 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
   const [items, setItems] = useState([{ id: "1", name: "", quantity: "" }])
 
 
-  // Filter companies based on search input and selected group
-  useEffect(() => {
-    let matchingCompanies = companyOptions;
-    if (newCallTrackerData.groupName) {
-      matchingCompanies = clientMasterRecords
-        .filter(c => c.company_group_name && c.company_group_name.trim().toLowerCase() === newCallTrackerData.groupName.trim().toLowerCase())
-        .map(c => c.company_name)
-        .filter(Boolean);
-      matchingCompanies = [...new Set(matchingCompanies)].sort();
-    }
-    if (newCallTrackerData.companyName) {
-      const filtered = matchingCompanies.filter(company =>
-        company.toLowerCase().includes(newCallTrackerData.companyName.toLowerCase())
-      );
-      setFilteredCompanies(filtered);
-    } else {
-      setFilteredCompanies(matchingCompanies);
-    }
-  }, [newCallTrackerData.companyName, newCallTrackerData.groupName, companyOptions, clientMasterRecords]);
-
-  useEffect(() => {
-    fetchDropdownData()
-    fetchCompanyData()
-    generateEnquiryNumber()
-  }, [])
-
-  /** Returns the next enquiry number for display only (the DB trigger assigns the real one).
-   *  Handles both 'EN-' (DB trigger format) and 'En-' (legacy frontend format).
-   */
-  const generateFreshEnquiryNo = async () => {
-    const { data, error } = await supabase
-      .from(TABLES.ENQUIRY_TO_ORDER)
-      .select("enquiry_no")
-      .not("enquiry_no", "is", null);
-
-    if (error) {
-      console.error("Error fetching enquiry numbers:", error);
-      return "EN-0001";
-    }
-
-    let maxNumber = 0;
-    (data || []).forEach(item => {
-      if (item.enquiry_no) {
-        // Handle both 'EN-' and 'En-' prefixes, any digit length
-        const match = item.enquiry_no.match(/^[Ee][Nn]-0*(\d+)$/);
-        if (match) {
-          const num = parseInt(match[1], 10);
-          if (!isNaN(num) && num > maxNumber) maxNumber = num;
-        }
-      }
-    });
-
-    return `EN-${(maxNumber + 1).toString().padStart(4, '0')}`;
-  };
-
-  const generateEnquiryNumber = async () => {
-    try {
-      const formattedEnquiryNo = await generateFreshEnquiryNo();
-      setNewCallTrackerData(prev => ({ ...prev, enquiryNo: formattedEnquiryNo }));
-    } catch (err) {
-      console.error("Exception generating enquiry number:", err);
-      setNewCallTrackerData(prev => ({ ...prev, enquiryNo: "EN-0001" }));
-    }
-  };
-
-  const fetchDropdownData = async () => {
-    // Helper: fetch all values for a given category from the normalized dropdown table
-    const fetchCategory = (category) =>
-      supabase.from(TABLES.DROPDOWN).select("value").eq("category", category);
-
-    // Items are not pre-loaded: the item field searches the DB as the user types (ItemNameInput).
-
-    try {
-      const [
-        { data: leadSourcesData, error: leadSourcesError },
-        { data: statesData, error: statesError },
-        { data: nobData, error: nobError },
-        { data: salesTypeData, error: salesTypeError },
-        { data: approachData, error: approachError },
-        { data: receiversData, error: receiversError },
-        { data: assignToData, error: assignToError },
-      ] = await Promise.all([
-        fetchCategory("lead_source"),
-        fetchCategory("state"),
-        fetchCategory("nob"),
-        fetchCategory("sales_type"),
-        fetchCategory("enquiry_approach"),
-        fetchCategory("lead_receiver_name"),
-        fetchCategory("lead_assign_to"),
-      ]);
-
-      const errors = [
-        leadSourcesError, statesError, nobError,
-        salesTypeError, approachError, receiversError, assignToError,
-      ].filter(Boolean);
-
-      if (errors.length > 0) {
-        throw new Error("Failed to fetch some dropdown data");
-      }
-
-      const toValues = (arr) => (arr || []).map(item => item.value).filter(Boolean);
-
-      setLeadSources([...new Set(toValues(leadSourcesData))]);
-      setEnquiryStates([...new Set(toValues(statesData))]);
-      setNobOptions([...new Set(toValues(nobData))]);
-      setSalesTypes([...new Set(toValues(salesTypeData))]);
-      setEnquiryApproachOptions([...new Set(toValues(approachData))]);
-      setReceiverOptions([...new Set(toValues(receiversData))]);
-      setAssignToProjectOptions([...new Set(toValues(assignToData))]);
-
-    } catch (error) {
-      console.error("Error fetching dropdown values:", error);
-      setLeadSources(["Website", "Justdial", "Sulekha", "Indiamart", "Referral", "Other"]);
-      setCompanyOptions([]);
-      setEnquiryStates(["Maharashtra", "Gujarat", "Karnataka", "Tamil Nadu", "Delhi"]);
-      setNobOptions(["NOB 1", "NOB 2", "NOB 3"]);
-      setSalesTypes(["NBD", "CRR", "NBD_CRR"]);
-      setEnquiryApproachOptions(["Approach 1", "Approach 2", "Approach 3"]);
-      setReceiverOptions(["Receiver 1", "Receiver 2", "Receiver 3"]);
-      setAssignToProjectOptions(["Project 1", "Project 2", "Project 3"]);
-    }
-  }
-
-  // Function to fetch company data
-  const fetchCompanyData = async () => {
-    try {
-      let allData = [];
-      let from = 0;
-      const step = 1000;
-      let fetchMore = true;
-
-      while (fetchMore) {
-        const { data, error } = await supabase
-          .from("lto_client_master")
-          .select("*")
-          .range(from, from + step - 1);
-        
-        if (error) throw error;
-        
-        if (data && data.length > 0) {
-          allData = [...allData, ...data];
-          from += step;
-          if (data.length < step) fetchMore = false;
-        } else {
-          fetchMore = false;
-        }
-      }
-
-      const relevantRecords = allData.filter((c) => c.isRelevant !== false);
-      
-      if (relevantRecords && relevantRecords.length > 0) {
-        const companies = [];
-        const detailsMap = {};
-        const groups = [];
-
-        relevantRecords.forEach(company => {
-          if (company.company_group_name) {
-            groups.push(company.company_group_name.trim());
-          }
-          if (company.company_name) {
-            companies.push(company.company_name);
-
-            detailsMap[company.company_name] = {
-              uuid: company.uuid,
-              phoneNumber: "",
-              salesPersonName: "",
-              location: company.billing_address || "",
-              gstNumber: company.gst_number || "",
-              enquiryState: company.state || "",
-              stateCode: company.state_code || "",
-              scName: company.sc_name || "",
-              crmName: company.crm_name || "",
-              salesType: company.sales_type || "",
-              groupName: company.company_group_name || ""
-            };
-          }
-        });
-
-        const uniqueCompanies = [...new Set(companies)].sort();
-        const uniqueGroups = [...new Set(groups)].filter(Boolean).sort();
-        setCompanyOptions(uniqueCompanies);
-        setFilteredCompanies(uniqueCompanies);
-        setCompanyDetailsMap(detailsMap);
-        setGroupOptions(uniqueGroups);
-        setClientMasterRecords(relevantRecords);
-        setContactsMap(await fetchContactsMap());
-      }
-    } catch (error) {
-      console.error("Error fetching company data:", error);
-      setCompanyOptions([]);
-      setFilteredCompanies([]);
-      setCompanyDetailsMap({});
-      setGroupOptions([]);
-      setClientMasterRecords([]);
-    }
-  };
+  const groupOptions = useMemo(() => uniqueSorted((clients || []).map((c) => c.company_group_name)), [clients])
+  const availableClients = useMemo(() => clientsOfGroup(clients, newCallTrackerData.groupName), [clients, newCallTrackerData.groupName])
+  const companyOptions = useMemo(() => uniqueSorted(availableClients.map((c) => c.company_name)), [availableClients])
 
   // Fills Person Name / Phone / Email from one of the company's saved persons.
   const handlePickContact = (idx) => {
     const person = companyContacts[Number(idx)];
     if (!person) return;
+    const values = { salesPersonName: person.person_name || "", phoneNumber: person.mobile || "", emailAddress: person.email || "" };
+    autoFilledRef.current = { ...autoFilledRef.current, ...values };
     setNewCallTrackerData(prev => ({
       ...prev,
-      salesPersonName: person.person_name || "",
-      phoneNumber: person.mobile || "",
-      emailAddress: person.email || "",
+      ...values,
       isCompanyAutoFilled: false
     }));
   };
 
-  // Handle company name change and auto-fill other fields
-  const handleCompanyChange = (companyName) => {
-    const companyDetails = companyDetailsMap[companyName] || {};
+  // Call when the company changes: removes the previous company's details
+  // (SC / CRM included) and returns both halves of the form as they are now.
+  const dropPickedCompany = (changes) => {
+    const auto = autoFilledRef.current;
+    pickedClientRef.current = null;
+    autoFilledRef.current = {};
+    setCompanyContacts([]);
+    const main = { ...clearAutoFilled(newCallTrackerData, auto), isCompanyAutoFilled: false, ...changes };
+    const enquiry = clearAutoFilled(enquiryFormData, auto);
+    setNewCallTrackerData(main);
+    setEnquiryFormData(enquiry);
+    return { main, enquiry };
+  };
+
+  // Handle picking a company and auto-fill other fields
+  const handleCompanyChange = async (companyName) => {
+    const client = findClient(availableClients, companyName);
+    const { main, enquiry } = dropPickedCompany({ companyName });
+    if (!client) return;
+
+    const details = changedValues({
+      groupName: client.company_group_name?.trim(),
+      location: client.billing_address,
+      gstNumber: client.gst_number,
+      stateCode: client.state_code,
+      scName: client.sc_name,
+      crmName: client.crm_name,
+    }, main);
+    const enquiryDetails = changedValues({ enquiryState: client.state, salesType: client.sales_type }, enquiry);
+    autoFilledRef.current = { ...details, ...enquiryDetails };
+    setNewCallTrackerData({ ...main, ...details, isCompanyAutoFilled: true });
+    setEnquiryFormData({ ...enquiry, ...enquiryDetails });
+
     // Primary person prefills; the rest go into the "pick contact person" selector.
-    const people = contactsMap.get(companyDetails.uuid) || [];
-    setCompanyContacts(people);
-    const primary = people[0];
-    setNewCallTrackerData(prev => ({
-      ...prev,
-      companyName: companyName,
-      phoneNumber: primary?.mobile || companyDetails.phoneNumber || prev.phoneNumber,
-      salesPersonName: primary?.person_name || companyDetails.salesPersonName || prev.salesPersonName,
-      emailAddress: primary?.email || prev.emailAddress,
-      location: companyDetails.location || prev.location,
-      gstNumber: companyDetails.gstNumber || prev.gstNumber,
-      stateCode: companyDetails.stateCode || prev.stateCode,
-      // SC/CRM are never user-typed in this form (no input for either) --
-      // they only ever come from whichever company is currently selected.
-      // Falling back to `prev.scName`/`prev.crmName` here would leak the
-      // PREVIOUSLY selected company's SC/CRM onto this one when the newly
-      // picked company has none of its own yet, instead of leaving it blank
-      // for handleSubmit's round-robin fallback to fill in correctly.
-      scName: companyDetails.scName || "",
-      crmName: companyDetails.crmName || "",
-      groupName: companyDetails.groupName || prev.groupName,
-      isCompanyAutoFilled: true
-    }));
-
-    setEnquiryFormData(prev => ({
-      ...prev,
-      enquiryState: companyDetails.enquiryState || prev.enquiryState,
-      salesType: companyDetails.salesType || prev.salesType
-    }));
-
-    setShowCompanyDropdown(false);
+    pickedClientRef.current = client.uuid;
+    try {
+      const people = await fetchClientContacts(client.uuid);
+      if (pickedClientRef.current !== client.uuid) return;
+      setCompanyContacts(people);
+      const person = changedValues({ salesPersonName: people[0]?.person_name, phoneNumber: people[0]?.mobile, emailAddress: people[0]?.email }, main);
+      autoFilledRef.current = { ...autoFilledRef.current, ...person };
+      // Leave alone whatever was typed while the request was running.
+      setNewCallTrackerData(prev => ({ ...prev, ...Object.fromEntries(Object.entries(person).filter(([key]) => prev[key] === main[key])) }));
+    } catch (error) {
+      console.error("Error fetching client contacts:", error);
+      if (pickedClientRef.current === client.uuid) showNotification("Could not load this company's contact persons. Please type them in.", "error");
+    }
   }
 
   // Function to handle adding a new item
@@ -507,11 +324,6 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
         return;
       }
 
-      // Sync the displayed enquiry number with what the DB actually assigned
-      if (insertedEnquiry?.enquiry_no) {
-        setNewCallTrackerData(prev => ({ ...prev, enquiryNo: insertedEnquiry.enquiry_no }));
-      }
-
       const newEnquiryId = insertedEnquiry.id;
       const assignedEnquiryNo = insertedEnquiry.enquiry_no;
 
@@ -549,6 +361,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
               already_in_tracker: `Enquiry Tracker (${assignedEnquiryNo || 'New'})`
             }]).select("uuid").single();
             if (clientInsErr) throw clientInsErr;
+            queryClient.invalidateQueries({ queryKey: FORM_CLIENTS_KEY });
             await syncClientContact(newClientRow?.uuid, personForContact);
           } else {
             await syncClientContact(existingClient.uuid, personForContact);
@@ -647,6 +460,8 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
           </div>
         </div>
 
+        <FormListsAlert queries={[dropdownsQuery, clientsQuery]} />
+
         <div className="p-4 space-y-6">
           <div className="space-y-4">
             <div className="space-y-2">
@@ -661,7 +476,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
                 required
               >
                 <option value="">Select source</option>
-                {leadSources.map((source, index) => (
+                {(dropdowns?.lead_source || []).map((source, index) => (
                   <option key={index} value={source}>
                     {source}
                   </option>
@@ -679,8 +494,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
                 className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
                 value={newCallTrackerData.groupName || ""}
                 onChange={(e) => {
-                  const val = e.target.value;
-                  setNewCallTrackerData(prev => ({ ...prev, groupName: val, companyName: "" }));
+                  dropPickedCompany({ groupName: e.target.value, companyName: "" });
                 }}
                 required
               >
@@ -694,42 +508,22 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
             </div>
 
             {/* Searchable Company Name dropdown */}
-            <div className="space-y-2 relative">
+            <div className="space-y-2">
               <label htmlFor="companyName" className="block text-sm font-medium text-foreground">
                 Company Name
                <span className="text-destructive">*</span></label>
-              <div className="relative">
-                <input
-                  type="text"
-                  id="companyName"
-                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
-                  value={newCallTrackerData.companyName}
-                  onChange={(e) => {
-                    setNewCallTrackerData(prev => ({
-                      ...prev,
-                      companyName: e.target.value,
-                      isCompanyAutoFilled: false
-                    }));
-                    setShowCompanyDropdown(true);
-                  }}
-                  onFocus={() => setShowCompanyDropdown(true)}
-                  placeholder="Type to search companies"
-                  required
-                />
-                {showCompanyDropdown && filteredCompanies.length > 0 && (
-                  <div className="absolute z-10 w-full mt-1 bg-card border border-input rounded-md shadow-lg max-h-60 overflow-y-auto">
-                    {filteredCompanies.map((company, index) => (
-                      <div
-                        key={index}
-                        className="px-4 py-2 text-sm cursor-pointer hover:bg-accent"
-                        onClick={() => handleCompanyChange(company)}
-                      >
-                        {company}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              <GroupCombobox
+                id="companyName"
+                value={newCallTrackerData.companyName}
+                options={companyOptions}
+                onChange={handleCompanyChange}
+                onType={(companyName) => dropPickedCompany({ companyName })}
+                allowCreate={false}
+                placeholder="Select or type a new company"
+                emptyText={clients ? "No company in this group yet. Type a new one to add it." : "Loading companies..."}
+                noMatchText="Not in the list. It will be added as a new company."
+                required
+              />
             </div>
 
             <div className="space-y-2">
@@ -835,7 +629,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
                 required
               >
                 <option value="">Select receiver</option>
-                {receiverOptions.map((receiver, index) => (
+                {(dropdowns?.lead_receiver_name || []).map((receiver, index) => (
                   <option key={index} value={receiver}>
                     {receiver}
                   </option>
@@ -849,7 +643,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
                <span className="text-destructive">*</span></span>
               <SearchableDropdown
                 isMulti
-                options={assignToProjectOptions.map((project) => ({ value: project, label: project }))}
+                options={(dropdowns?.lead_assign_to || []).map((project) => ({ value: project, label: project }))}
                 value={newCallTrackerData.enquiryAssignToProject}
                 onChange={(persons) => setNewCallTrackerData(prev => ({
                   ...prev,
@@ -930,7 +724,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
                   required
                 >
                   <option value="">Select state</option>
-                  {enquiryStates.map((state, index) => (
+                  {(dropdowns?.state || []).map((state, index) => (
                     <option key={index} value={state}>
                       {state}
                     </option>
@@ -950,7 +744,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
                   required
                 >
                   <option value="">Select NOB</option>
-                  {nobOptions.map((nob, index) => (
+                  {(dropdowns?.nob || []).map((nob, index) => (
                     <option key={index} value={nob}>
                       {nob}
                     </option>
@@ -970,7 +764,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
                   required
                 >
                   <option value="">Select type</option>
-                  {salesTypes.map((type, index) => (
+                  {(dropdowns?.sales_type || []).map((type, index) => (
                     <option key={index} value={type}>
                       {type}
                     </option>
@@ -990,7 +784,7 @@ const CallTrackerForm = ({ onClose = () => window.history.back(), initialData = 
                   required
                 >
                   <option value="">Select approach</option>
-                  {enquiryApproachOptions.map((approach, index) => (
+                  {(dropdowns?.enquiry_approach || []).map((approach, index) => (
                     <option key={index} value={approach}>
                       {approach}
                     </option>

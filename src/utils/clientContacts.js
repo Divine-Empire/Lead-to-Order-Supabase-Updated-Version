@@ -1,5 +1,4 @@
 import supabase from "./supabase";
-import { fetchAllRows } from "./fetchAllRows";
 
 // Helpers around lto_client_contacts (the persons of a client company).
 // lto_client_master no longer has client_name / client_mobile_number: read
@@ -21,26 +20,16 @@ const sameMobile = (a, b) => {
   return x.length >= 6 && y.length >= 6 && x.slice(-10) === y.slice(-10);
 };
 
-// Map<client uuid, contact[]> for every client -- primary first. Used by the
-// Leads / Enquiry forms to offer a person picker after a company is chosen.
-export async function fetchContactsMap() {
-  const { data, error } = await fetchAllRows(() =>
-    supabase
-      .from("lto_client_contacts")
-      .select("client_id, person_name, mobile, email, designation, is_primary, created_at")
-      .order("created_at", { ascending: true })
-  );
-  const map = new Map();
-  if (error) {
-    console.error("fetchContactsMap failed:", error);
-    return map;
-  }
-  (data || []).forEach((c) => {
-    if (!map.has(c.client_id)) map.set(c.client_id, []);
-    map.get(c.client_id).push(c);
-  });
-  map.forEach((list) => list.sort((a, b) => Number(b.is_primary) - Number(a.is_primary)));
-  return map;
+// Persons of one client, primary first, then oldest first. Throws on a DB error.
+export async function fetchClientContacts(clientUuid) {
+  const { data, error } = await supabase
+    .from("lto_client_contacts")
+    .select("person_name, mobile, email, is_primary")
+    .eq("client_id", clientUuid)
+    .order("is_primary", { ascending: false, nullsFirst: false })
+    .order("created_at", { ascending: true });
+  if (error) throw error;
+  return data || [];
 }
 
 // Records a person seen on a lead / enquiry / converted order against the

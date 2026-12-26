@@ -1,10 +1,12 @@
 ﻿"use client"
 
-import { useState, useContext, useEffect } from "react"
+import { useState, useContext, useEffect, useMemo, useRef } from "react"
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom"
 import { AuthContext } from "../../App"
 import supabase from "../../utils/supabase"
-import { CONTACTS_EMBED, pickPrimary } from "../../utils/clientContacts"
+import { fetchClientContacts } from "../../utils/clientContacts"
+import { uniqueSorted, useFormClients, useFormDropdowns } from "../../utils/formLists"
+import FormListsAlert from "../../components/FormListsAlert"
 import ItemNameInput from "../../components/ItemNameInput";
 import SearchableDropdown from "../../components/SearchableDropdown"
 import { toDbPersons } from "../../utils/assignToPerson"
@@ -16,7 +18,6 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
   const activeLeadId = initialLeadId || searchParams.get("leadId")
   const activeLeadNo = initialLeadNo || searchParams.get("leadNo")
   const { showNotification } = useContext(AuthContext)
-  const [customerFeedbackOptions, setCustomerFeedbackOptions] = useState([])
 
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [enquiryStatus, setEnquiryStatus] = useState("")
@@ -58,131 +59,35 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
   const [enquiryApproach, setEnquiryApproach] = useState("OUTGOING")
   const [, setLeadsTrackingStatus] = useState("Pending")
 
-  // New state for dropdown options
-  const [enquiryStates, setEnquiryStates] = useState([])
-  const [salesTypes, setSalesTypes] = useState([])
-  const [nobOptions, setNobOptions] = useState([])
-  const [enquiryApproachOptions, setEnquiryApproachOptions] = useState([])
-  const [leadSources, setLeadSources] = useState([])
-  const [receiverOptions, setReceiverOptions] = useState([])
-  const [assignToProjectOptions, setAssignToProjectOptions] = useState([])
-  const [companyOptions, setCompanyOptions] = useState([])
-  const [companyDetailsMap, setCompanyDetailsMap] = useState({})
+  // Cached lists, shared with the New Lead / New Enquiry forms. Clients are
+  // only needed for the company field, which shows once the answer is "yes".
+  const dropdownsQuery = useFormDropdowns()
+  const clientsQuery = useFormClients({ includeNotRelevant: true, enabled: enquiryStatus === "yes" })
+  const dropdowns = dropdownsQuery.data
+  const clients = clientsQuery.data
+  const enquiryApproachOptions = dropdowns?.enquiry_approach?.length ? dropdowns.enquiry_approach : ["INCOMING", "OUTGOING"]
+  const companyOptions = useMemo(() => uniqueSorted((clients || []).map((c) => c.company_name)), [clients])
+  const clientByName = useMemo(() => new Map((clients || []).map((c) => [(c.company_name || "").trim(), c])), [clients])
+  const pickedClientRef = useRef(null) // uuid; a late contacts reply for another company is dropped
 
-  // Function to fetch dropdown data from Supabase (normalized category/value schema)
-  const fetchDropdownData = async () => {
-    // Helper: fetch all values for a given category
-    const fetchCategory = (category) =>
-      supabase.from('lto_dropdown').select('value').eq('category', category);
-
-    // Items are not pre-loaded: the item field searches the DB as the user types (ItemNameInput).
-
-    try {
-      const [
-        { data: statesData },
-        { data: salesTypesData },
-        { data: nobData },
-        { data: approachData },
-        { data: feedbackData },
-        { data: sourcesData },
-        { data: receiversData },
-        { data: scData },
-      ] = await Promise.all([
-        fetchCategory('state'),
-        fetchCategory('sales_type'),
-        fetchCategory('nob'),
-        fetchCategory('enquiry_approach'),
-        fetchCategory('what_did_customer_say'),
-        fetchCategory('lead_source'),
-        fetchCategory('lead_receiver_name'),
-        fetchCategory('lead_assign_to'),
-      ]);
-
-      const toValues = (arr) => [...new Set((arr || []).map(i => i.value).filter(Boolean))].sort();
-
-      setEnquiryStates(toValues(statesData))
-      setSalesTypes(toValues(salesTypesData))
-      setNobOptions(toValues(nobData))
-      const approachValues = toValues(approachData).length > 0 ? toValues(approachData) : ['INCOMING', 'OUTGOING'];
-      setEnquiryApproachOptions(approachValues)
-      const outgoingMatch = approachValues.find(opt => opt && opt.toUpperCase() === 'OUTGOING') || 'OUTGOING';
-      setEnquiryApproach(prev => (!prev || prev.toUpperCase() === 'OUTGOING') ? outgoingMatch : prev);
-      setCustomerFeedbackOptions(toValues(feedbackData))
-      setLeadSources(toValues(sourcesData))
-      setReceiverOptions(toValues(receiversData))
-      setAssignToProjectOptions(toValues(scData))
-
-    } catch (error) {
-      console.error('Error fetching dropdown values:', error)
-      setEnquiryStates(['Maharashtra', 'Gujarat', 'Karnataka', 'Tamil Nadu', 'Delhi'])
-      setSalesTypes(['NBD', 'CRR', 'NBD_CRR'])
-      setNobOptions(['NOB 1', 'NOB 2', 'NOB 3'])
-      setEnquiryApproachOptions(['INCOMING', 'OUTGOING'])
-      setCustomerFeedbackOptions(['Feedback 1', 'Feedback 2', 'Feedback 3'])
-      setLeadSources(['Indiamart', 'Justdial', 'Social Media', 'Website', 'Referral', 'Other'])
-      setReceiverOptions(['Receiver 1', 'Receiver 2'])
-      setAssignToProjectOptions(['Person 1', 'Person 2'])
-    }
-  }
-
-  // Fetch company options and details
-  const fetchCompanyData = async () => {
-    try {
-      let data = [];
-      let from = 0;
-      const step = 1000;
-      let fetchMore = true;
-
-      while (fetchMore) {
-        const { data: pageData, error } = await supabase
-          .from("lto_client_master")
-          .select(`company_name, state, billing_address, gst_number, ${CONTACTS_EMBED}`)
-          .not("company_name", "is", null)
-          .range(from, from + step - 1);
-
-        if (error) throw error;
-
-        if (pageData && pageData.length > 0) {
-          data = [...data, ...pageData];
-          from += step;
-          if (pageData.length < step) fetchMore = false;
-        } else {
-          fetchMore = false;
-        }
-      }
-
-      if (data && data.length > 0) {
-        const companies = []
-        const detailsMap = {}
-
-        data.forEach((row) => {
-          if (row.company_name) {
-            companies.push(row.company_name)
-            detailsMap[row.company_name] = {
-              salesPerson: pickPrimary(row.lto_client_contacts)?.person_name || "",
-              phoneNumber: pickPrimary(row.lto_client_contacts)?.mobile || "",
-              billingAddress: row.billing_address || "",
-              gstNumber: row.gst_number || "",
-            }
-          }
-        })
-
-        setCompanyOptions([...new Set(companies)].sort())
-        setCompanyDetailsMap(detailsMap)
-      }
-    } catch (error) {
-      console.error("Error fetching company data:", error)
-    }
-  }
-
-  const handleCompanyChange = (companyNameValue) => {
+  const handleCompanyChange = async (companyNameValue) => {
     setCompanyName(companyNameValue)
-    if (companyNameValue && companyDetailsMap[companyNameValue]) {
-      const details = companyDetailsMap[companyNameValue]
-      setPhoneNumber(details.phoneNumber || "")
-      setSalesPersonName(details.salesPerson || "")
-      setBillingLocation(details.billingAddress || "")
-      setGstNumber(details.gstNumber || "")
+    const client = companyNameValue ? clientByName.get(companyNameValue) : null
+    pickedClientRef.current = client?.uuid || null
+    if (!client) return
+    setPhoneNumber("")
+    setSalesPersonName("")
+    setBillingLocation(client.billing_address || "")
+    setGstNumber(client.gst_number || "")
+    try {
+      const [primary] = await fetchClientContacts(client.uuid)
+      if (pickedClientRef.current !== client.uuid || !primary) return
+      // Leave alone whatever was typed while the request was running.
+      setPhoneNumber((prev) => prev || primary.mobile || "")
+      setSalesPersonName((prev) => prev || primary.person_name || "")
+    } catch (error) {
+      console.error("Error fetching client contacts:", error)
+      if (pickedClientRef.current === client.uuid) showNotification("Could not load this company's contact person. Please type it in.", "error")
     }
   }
 
@@ -191,9 +96,6 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
   }
 
   useEffect(() => {
-    fetchDropdownData()
-    fetchCompanyData()
-
     if (activeLeadNo) {
       setFormData((prevData) => ({
         ...prevData,
@@ -523,6 +425,7 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
             {activeLeadId && <span className="font-medium text-foreground"> for Lead #{activeLeadId}</span>}
           </p>
         </div>
+        <FormListsAlert queries={[dropdownsQuery, clientsQuery]} />
         <form onSubmit={handleSubmit}>
           <div className="p-4 space-y-4">
             <div className="space-y-2">
@@ -550,7 +453,7 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
                 required
               >
                 <option value="">Select customer feedback</option>
-                {customerFeedbackOptions.map((feedback, index) => (
+                {(dropdowns?.what_did_customer_say || []).map((feedback, index) => (
                   <option key={index} value={feedback}>
                     {feedback}
                   </option>
@@ -731,7 +634,7 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
                       required
                     >
                       <option value="">Select source</option>
-                      {leadSources.map((source, index) => (
+                      {(dropdowns?.lead_source || []).map((source, index) => (
                         <option key={index} value={source}>
                           {source}
                         </option>
@@ -840,7 +743,7 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
                       required
                     >
                       <option value="">Select receiver</option>
-                      {receiverOptions.map((receiver, index) => (
+                      {(dropdowns?.lead_receiver_name || []).map((receiver, index) => (
                         <option key={index} value={receiver}>
                           {receiver}
                         </option>
@@ -854,7 +757,7 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
                       <span className="text-destructive">*</span></span>
                     <SearchableDropdown
                       isMulti
-                      options={assignToProjectOptions.map((project) => ({ value: project, label: project }))}
+                      options={(dropdowns?.lead_assign_to || []).map((project) => ({ value: project, label: project }))}
                       value={enquiryAssignToProject}
                       onChange={setEnquiryAssignToProject}
                       placeholder="Select person(s)"
@@ -901,7 +804,7 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
                       required
                     >
                       <option value="">Select state</option>
-                      {enquiryStates.map((state, index) => (
+                      {(dropdowns?.state || []).map((state, index) => (
                         <option key={index} value={state}>
                           {state}
                         </option>
@@ -921,7 +824,7 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
                       required
                     >
                       <option value="">Select NOB</option>
-                      {nobOptions.map((nob, index) => (
+                      {(dropdowns?.nob || []).map((nob, index) => (
                         <option key={index} value={nob}>
                           {nob}
                         </option>
@@ -941,7 +844,7 @@ function NewCallTracker({ initialLeadId, initialLeadNo, isModal = false, onClose
                       required
                     >
                       <option value="">Select type</option>
-                      {salesTypes.map((type, index) => (
+                      {(dropdowns?.sales_type || []).map((type, index) => (
                         <option key={index} value={type}>
                           {type}
                         </option>
