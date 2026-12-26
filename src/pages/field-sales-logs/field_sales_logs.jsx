@@ -114,8 +114,8 @@ const viewButtonClass =
 // leading / trailing: the page's tab switch and Calendar button, placed in this toolbar row.
 function FieldSalesLogs({ leading = null, trailing = null }) {
   const { showNotification, isAdmin = () => false, currentUser = null } = useContext(AuthContext) || {};
-  // Admin sees every log; anyone else only the logs filed under their own Full Name.
-  const admin = isAdmin();
+  // Admins and HODs see every log; anyone else only the logs filed under their own Full Name.
+  const seesAll = isAdmin() || Boolean(currentUser?.isHod);
   const ownName = String(currentUser?.fullName || "").replace(/\s+/g, " ").trim();
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -194,7 +194,7 @@ function FieldSalesLogs({ leading = null, trailing = null }) {
   const applyFilters = useCallback(
     (query) => {
       let q = query;
-      if (!admin) {
+      if (!seesAll) {
         // Case-insensitive; spaces match any run of characters so stray double spaces still match.
         if (ownName) q = q.ilike("sales_person_name", ownName.replace(/[\\%_]/g, "\\$&").replace(/ /g, "%"));
         else q = q.is("id", null); // no Full Name on the login: nothing to show
@@ -212,7 +212,7 @@ function FieldSalesLogs({ leading = null, trailing = null }) {
       }
       return q;
     },
-    [admin, ownName, debouncedSearch, visitType, dateFrom, dateTo, rangeInvalid]
+    [seesAll, ownName, debouncedSearch, visitType, dateFrom, dateTo, rangeInvalid]
   );
 
   const fetchLogs = useCallback(async () => {

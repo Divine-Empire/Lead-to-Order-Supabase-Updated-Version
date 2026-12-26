@@ -82,6 +82,6 @@ export async function listAssigned({ names = null, search = "", from = null, to 
   return { total: data?.total || 0, rows: data?.rows || [] };
 }
 
-// Names whose assignments the signed-in user may see (null = all, for admin).
+// Names whose assignments the signed-in user may see (null = all, for admins and HODs).
 export const namesForUser = (isAdmin, currentUser) =>
-  isAdmin ? null : [currentUser?.fullName, currentUser?.username].filter(Boolean);
+  isAdmin || currentUser?.isHod ? null : [currentUser?.fullName, currentUser?.username].filter(Boolean);

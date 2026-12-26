@@ -13,8 +13,8 @@ import PermissionDenied from "./components/PermissionDenied"
 import { allows, firstAllowedPage } from "./constants/pageAccess"
 import supabase from "./utils/supabase"
 
-// Lazy-loaded so each page's own code (and its heavy deps, e.g. recharts on
-// Dashboard/Report) only downloads when that route is actually visited,
+// Lazy-loaded so each page's own code (and its heavy deps, e.g. exports on
+// Report) only downloads when that route is actually visited,
 // instead of all of them bundled into the one JS file loaded at login --
 // that one file was 3.4MB before this (per `vite build`'s own chunk-size
 // warning).
@@ -437,7 +437,8 @@ function App() {
     const alt = lto.alternate_access || null
     const restricted = Array.isArray(lto.restricted_lead_sources) ? lto.restricted_lead_sources : []
     const fos = Array.isArray(lto.fos_alternate_access) ? lto.fos_alternate_access : []
-    const user = { ...(baseUser || {}), loginId: payload.login_id, username: payload.username || baseUser?.username, fullName }
+    // jobRole / isHod only decide what the dashboard shows; page access stays on `role`.
+    const user = { ...(baseUser || {}), loginId: payload.login_id, username: payload.username || baseUser?.username, fullName, jobRole: payload.job_role || null, isHod: Boolean(payload.is_hod) }
     setUserType(role)
     if (role) localStorage.setItem("userType", role)
     else localStorage.removeItem("userType")
@@ -445,7 +446,7 @@ function App() {
     setRestrictedLeadSources((prev) => (JSON.stringify(prev) === JSON.stringify(restricted) ? prev : restricted))
     setFosAlternateAccess((prev) => (JSON.stringify(prev) === JSON.stringify(fos) ? prev : fos))
     applyPageAccess(role === "admin" ? null : payload.pages) // admins stay unrestricted
-    setCurrentUser((prev) => (prev && prev.loginId === user.loginId && prev.fullName === user.fullName && prev.username === user.username ? prev : { ...(prev || {}), ...user }))
+    setCurrentUser((prev) => (prev && prev.loginId === user.loginId && prev.fullName === user.fullName && prev.username === user.username && prev.jobRole === user.jobRole && prev.isHod === user.isHod ? prev : { ...(prev || {}), ...user }))
     localStorage.setItem("alternateAccess", alt || '')
     localStorage.setItem("restrictedLeadSources", JSON.stringify(restricted))
     localStorage.setItem("fosAlternateAccess", JSON.stringify(fos))

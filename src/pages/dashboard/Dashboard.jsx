@@ -1,17 +1,11 @@
-import { lazy, Suspense, useState } from "react"
+import { useState } from "react"
 import DashboardMetrics from "../../components/dashboard/DashboardMetrics"
-import LoadingSpinner from "../../components/LoadingSpinner"
-import PendingTasks from "../../components/dashboard/PendingTasks"
-import RecentActivities from "../../components/dashboard/RecentActivities"
-import { useDashboardOverview, ALL_TIME_START } from "../../utils/dashboardOverview"
-
-// recharts is large; load it after the metric cards so they appear first.
-const DashboardCharts = lazy(() => import("../../components/dashboard/DashboardCharts"))
+import { useDashboardMetrics, ALL_TIME_START } from "../../utils/dashboardMetrics"
 
 const pad = (n) => String(n).padStart(2, "0")
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 
-// Quick ranges. "All time" is the default. Each returns [start, end].
+// Quick ranges. "This month" is the default. Each returns [start, end].
 const PRESETS = [
   { id: "this", label: "This month", range: () => ["", ""] },
   {
@@ -34,16 +28,15 @@ const PRESETS = [
 ]
 
 function Dashboard() {
-  const [startDate, setStartDate] = useState(ALL_TIME_START)
+  const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
+  const [scFilter, setScFilter] = useState("all")
   const rangeInvalid = Boolean(startDate && endDate && endDate < startDate)
-  // An invalid range (end before start) is not sent; the dashboard shows all time.
-  const { data: overview, isLoading, error } = useDashboardOverview({
+  // An invalid range (end before start) is not sent; the dashboard shows this month.
+  const { scRows, isLoading, error, wholeTeam } = useDashboardMetrics({
     startDate: rangeInvalid ? undefined : startDate || undefined,
     endDate: rangeInvalid ? undefined : endDate || undefined,
   })
-  // One request feeds every widget below.
-  const shared = { overview, isLoading, error }
 
   const activePreset = PRESETS.find((p) => {
     const [s, e] = p.range()
@@ -51,11 +44,26 @@ function Dashboard() {
   })?.id
 
   const rangeHint = rangeInvalid
-    ? "End date is before the start date, so All time is shown."
-    : "Orders Received and the charts follow this range; the other cards always show what is open right now."
+    ? "End date is before the start date, so this month is shown."
+    : "Lost and received orders follow this range; the follow-up cards are always for today."
+
+  const scNames = (scRows || []).map((r) => r.sc).filter(Boolean)
+  // Keep the picked SC listed even when a new date range has no row for them.
+  const scOptions = scFilter === "all" || scNames.includes(scFilter) ? scNames : [...scNames, scFilter]
 
   const dateFilter = (
     <div className="flex flex-wrap items-center gap-2" title={rangeHint}>
+      {wholeTeam && (
+        <select
+          aria-label="Sales coordinator"
+          value={scFilter}
+          onChange={(e) => setScFilter(e.target.value)}
+          className="h-8 rounded-md border border-input bg-card px-2 text-xs focus:border-primary focus:outline-none"
+        >
+          <option value="all">All SCs</option>
+          {scOptions.map((name) => <option key={name} value={name}>{name}</option>)}
+        </select>
+      )}
       <div className="inline-flex h-8 overflow-hidden rounded-md border border-input bg-card" role="group" aria-label="Quick range">
         {PRESETS.map((p) => (
           <button
@@ -95,25 +103,14 @@ function Dashboard() {
   )
 
   return (
-    <div className="flex flex-col gap-3">
-      <DashboardMetrics {...shared} toolbar={dateFilter} />
-
-      <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
-        <div className="flex flex-col gap-3 xl:col-span-2">
-          <section className="rounded-lg border bg-card p-4 shadow-sm" aria-labelledby="sales-analytics">
-            <Suspense fallback={<LoadingSpinner message="Loading chart data..." minHeight="300px" />}>
-              <DashboardCharts {...shared} />
-            </Suspense>
-          </section>
-          <section className="rounded-lg border bg-card p-4 shadow-sm">
-            <RecentActivities {...shared} />
-          </section>
-        </div>
-        <section className="rounded-lg border bg-card p-4 shadow-sm xl:self-start">
-          <PendingTasks {...shared} />
-        </section>
-      </div>
-    </div>
+    <DashboardMetrics
+      scRows={scRows}
+      isLoading={isLoading}
+      error={error}
+      toolbar={dateFilter}
+      wholeTeam={wholeTeam}
+      scFilter={scFilter}
+    />
   )
 }
 

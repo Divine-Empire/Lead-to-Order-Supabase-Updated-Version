@@ -49,16 +49,16 @@ function FosEnquiries() {
   const [totalResults, setTotalResults] = useState(0);
   const fetchIdRef = useRef(0);
 
-  // Whose records: admin = all; otherwise own Full Name + the Settings list
+  // Whose records: admin or HOD = all; otherwise own Full Name + the Settings list
   // (fosAlternateAccess from the auth context, refreshed by the session re-check).
   const fosKey = JSON.stringify(fosAlternateAccess || []);
   useEffect(() => {
-    if (admin) {
+    if (admin || currentUser?.isHod) {
       setNames(null);
       return;
     }
     setNames([currentUser?.fullName, ...JSON.parse(fosKey)].filter(Boolean));
-  }, [admin, fosKey, currentUser?.fullName]);
+  }, [admin, fosKey, currentUser?.fullName, currentUser?.isHod]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(cleanSearch(searchQuery)), 400);

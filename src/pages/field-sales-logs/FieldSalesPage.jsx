@@ -45,7 +45,7 @@ export default function FieldSalesPage() {
         isOpen={calendarOpen}
         onClose={() => setCalendarOpen(false)}
         names={namesForUser(admin, currentUser)}
-        admin={admin}
+        admin={admin || Boolean(currentUser?.isHod)}
       />
     </div>
   );

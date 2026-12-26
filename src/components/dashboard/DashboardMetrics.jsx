@@ -1,117 +1,171 @@
-// DashboardMetrics.jsx - the six metric cards (open leads, open enquiries, their pending follow-ups, quotations not made, orders). The numbers come from the
-// dashboard's single lto_dashboard_overview request (see utils/dashboardOverview.js).
+// DashboardMetrics.jsx - follow-up cards with today's done/target circle, lost and received orders, and the
+// per-SC breakup for admins and HODs. Numbers: lto_dashboard_sc_metrics, one row per SC (scRows).
 
-import { useContext } from "react"
-import { UsersIcon, PhoneCallIcon, FileTextIcon, ShoppingCartIcon, TrendingUpIcon, TrendingDownIcon, AlertCircleIcon, MinusIcon } from "../Icons"
-import { AuthContext } from "../../App" // Import AuthContext
+import { AlertCircleIcon } from "../Icons"
 
-// null => "New" (no prior-period baseline to compare against)
-function pctChange(curr, prev) {
-  if (prev === 0) return curr === 0 ? { pct: 0, trend: "flat" } : { pct: null, trend: "up" }
-  const diff = Math.round(((curr - prev) / prev) * 100)
-  if (diff === 0) return { pct: 0, trend: "flat" }
-  return { pct: diff, trend: diff > 0 ? "up" : "down" }
+const FOLLOW_UPS = [
+  {
+    title: "Leads",
+    cards: [
+      { key: "lead_today", label: "Today's follow-ups", short: "Today" },
+      { key: "lead_overdue", label: "Overdue follow-ups", short: "Overdue" },
+      { key: "lead_new", label: "Not called ever", short: "Not called" },
+    ],
+  },
+  {
+    title: "Enquiries",
+    cards: [
+      { key: "enq_today", label: "Today's follow-ups", short: "Today" },
+      { key: "enq_overdue", label: "Overdue follow-ups", short: "Overdue" },
+      { key: "enq_new", label: "Not called ever", short: "Not called" },
+    ],
+  },
+]
+const ORDERS = [
+  { key: "lost_count", label: "Lost orders", short: "Lost" },
+  { key: "lost_value", label: "Lost orders value", short: "Lost value", money: true },
+  { key: "received_count", label: "Received orders", short: "Received" },
+  { key: "received_value", label: "Received orders value", short: "Received value", money: true },
+]
+
+const num = (n) => Number(n || 0).toLocaleString("en-IN")
+const rupees = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`
+const shortRupees = (n) => {
+  const v = Number(n || 0)
+  if (v >= 1e7) return `₹${(v / 1e7).toFixed(2)} Cr`
+  if (v >= 1e5) return `₹${(v / 1e5).toFixed(2)} L`
+  return rupees(v)
 }
+const sum = (rows, key) => rows.reduce((total, row) => total + Number(row[key] || 0), 0)
 
-// Snapshot cards: open right now, no date range and no previous period.
-const OPEN_KEYS = ["openLeads", "openLeadFollowups", "openEnquiries", "openEnquiryFollowups", "quotationPending"]
-
-function DashboardMetrics({ overview, isLoading, error, toolbar }) {
-  const { isAdmin = () => false } = useContext(AuthContext) || {}
-  const metrics = overview?.metrics?.current || null
-  const previous = overview?.metrics?.previous || {}
-  const periodLabel = overview?.usesCustomRange ? "vs previous period" : "from last month"
-  const changes = metrics
-    ? Object.fromEntries(
-        Object.keys(metrics).map((key) => [
-          key,
-          OPEN_KEYS.includes(key)
-            ? { caption: "Open right now" }
-            : overview?.allTime
-              ? { caption: "All time" }
-              : pctChange(metrics[key], previous[key] || 0),
-        ])
-      )
-    : {}
-
-  const shown = (v) => (isLoading || !metrics ? null : v)
+function DashboardMetrics({ scRows, isLoading, error, toolbar, wholeTeam, scFilter = "all" }) {
+  const loaded = !isLoading && !error && Boolean(scRows)
+  const allRows = scRows || []
+  const rows = wholeTeam && scFilter !== "all" ? allRows.filter((r) => r.sc === scFilter) : allRows
 
   return (
-    <div className="space-y-4">
-      {/* Admin badge on the left, the page's date filter (toolbar) on the right */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        {isAdmin() ? (
-          <span className="inline-flex items-center rounded border border-success/25 bg-success/10 px-2 py-0.5 text-xs font-medium text-success">
-            Admin view: showing all data
-          </span>
-        ) : (
-          <span />
-        )}
-        {toolbar}
-      </div>
+    <section className="space-y-3 rounded-lg border bg-card p-4 shadow-sm" aria-label="Dashboard metrics">
+      <div className="flex flex-wrap items-center justify-end gap-3">{toolbar}</div>
 
       {error && !isLoading && (
         <div role="alert" className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
           <AlertCircleIcon className="h-4 w-4 shrink-0" />
-          <span>Unable to load dashboard metrics ({error}). Showing no data until this resolves -- try refreshing.</span>
+          <span>Unable to load dashboard metrics ({error}). Try refreshing the page.</span>
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
-        <MetricCard title="Open Leads" value={shown(metrics?.openLeads?.toString())} {...changes.openLeads} periodLabel={periodLabel} tone="brand" icon={<UsersIcon className="h-4 w-4" />} />
-        <MetricCard title="Lead Follow-ups Pending" value={shown(metrics?.openLeadFollowups?.toString())} {...changes.openLeadFollowups} periodLabel={periodLabel} tone="warning" icon={<PhoneCallIcon className="h-4 w-4" />} />
-        <MetricCard title="Open Enquiries" value={shown(metrics?.openEnquiries?.toString())} {...changes.openEnquiries} periodLabel={periodLabel} tone="brand" icon={<UsersIcon className="h-4 w-4" />} />
-        <MetricCard title="Enquiry Follow-ups Pending" value={shown(metrics?.openEnquiryFollowups?.toString())} {...changes.openEnquiryFollowups} periodLabel={periodLabel} tone="warning" icon={<PhoneCallIcon className="h-4 w-4" />} />
-        <MetricCard title="Quotation Not Made" value={shown(metrics?.quotationPending?.toString())} {...changes.quotationPending} periodLabel={periodLabel} tone="info" icon={<FileTextIcon className="h-4 w-4" />} />
-        <MetricCard title="Total Orders Received" value={shown(metrics?.ordersReceived?.toString())} {...changes.ordersReceived} periodLabel={periodLabel} tone="lime" icon={<ShoppingCartIcon className="h-4 w-4" />} />
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+        {FOLLOW_UPS.map((group) => (
+          <section key={group.title} className="rounded-md border p-4">
+            <h2 className="mb-3 text-sm font-semibold text-foreground">{group.title}</h2>
+            <div className="grid grid-cols-3 gap-2">
+              {group.cards.map((c) => (
+                <TargetRing
+                  key={c.key}
+                  label={c.label}
+                  loaded={loaded}
+                  done={sum(rows, `${c.key}_done`)}
+                  pending={sum(rows, `${c.key}_pending`)}
+                />
+              ))}
+            </div>
+          </section>
+        ))}
       </div>
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {ORDERS.map((o) => {
+          const value = sum(rows, o.key)
+          return (
+            <div key={o.key} className="rounded-md border px-4 py-3">
+              <p className="text-xs text-muted-foreground">{o.label}</p>
+              {loaded ? (
+                <p className="mt-0.5 text-xl font-semibold leading-7 tabular-nums text-foreground" title={o.money ? rupees(value) : undefined}>
+                  {o.money ? shortRupees(value) : num(value)}
+                </p>
+              ) : (
+                <Skeleton />
+              )}
+            </div>
+          )
+        })}
+      </div>
+
+      {wholeTeam && loaded && rows.length > 0 && <TeamTable rows={rows} />}
+    </section>
+  )
+}
+
+const Skeleton = () => <div className="mt-1 h-6 w-14 animate-pulse rounded bg-secondary" role="status" aria-label="Loading" />
+
+const RADIUS = 34
+const CIRCUMFERENCE = 2 * Math.PI * RADIUS
+
+// done / target for today, where target = done + still pending.
+function TargetRing({ label, loaded, done, pending }) {
+  const target = done + pending
+  const share = loaded && target > 0 ? done / target : 0
+  return (
+    <div className="flex flex-col items-center gap-1 text-center">
+      <div className="relative h-20 w-20">
+        <svg viewBox="0 0 80 80" className="h-full w-full -rotate-90" aria-hidden="true">
+          <circle cx="40" cy="40" r={RADIUS} fill="none" strokeWidth="6" className="stroke-secondary" />
+          {share > 0 && (
+            <circle
+              cx="40" cy="40" r={RADIUS} fill="none" strokeWidth="6" strokeLinecap="round"
+              strokeDasharray={`${share * CIRCUMFERENCE} ${CIRCUMFERENCE}`}
+              className={share === 1 ? "stroke-success" : "stroke-primary"}
+            />
+          )}
+        </svg>
+        <span className="absolute inset-0 flex items-center justify-center text-xs font-semibold tabular-nums text-foreground">
+          {loaded ? <span aria-label={`${done} done out of ${target}`}>{done}/{target}</span> : <Skeleton />}
+        </span>
+      </div>
+      <p className="text-xs font-medium text-foreground">{label}</p>
+      {loaded && <p className="text-xs text-muted-foreground">{target === 0 ? "Nothing due" : `${num(pending)} pending`}</p>}
     </div>
   )
 }
 
-// Flat tile: coloured edge + icon chip. Lime is a surface tint only (its icon uses the dark success shade).
-const TONES = {
-  brand: { chip: "bg-brand-100 text-brand-700", bar: "bg-primary" },
-  info: { chip: "bg-info/10 text-info", bar: "bg-info" },
-  warning: { chip: "bg-warning/15 text-warning-foreground", bar: "bg-warning" },
-  lime: { chip: "bg-brand-lime/20 text-success", bar: "bg-brand-lime" },
-}
-
-function MetricCard({ title, value, pct, trend, periodLabel, caption, tone = "brand", icon }) {
-  const t = TONES[tone] || TONES.brand
-  const loaded = value !== null && value !== undefined
+function TeamTable({ rows }) {
+  const cards = FOLLOW_UPS.flatMap((g) => g.cards)
+  const th = "whitespace-nowrap border-b px-3 py-2 font-medium text-muted-foreground"
+  const td = "whitespace-nowrap border-b px-3 py-2 text-right tabular-nums"
   return (
-    <div className="relative overflow-hidden rounded-lg border bg-card px-3 py-2.5 shadow-sm">
-      <span className={`absolute inset-y-0 left-0 w-1 ${t.bar}`} aria-hidden="true" />
-      <div className="ml-1 flex items-center justify-between gap-2">
-        <p className="min-w-0 truncate text-xs text-muted-foreground">{title}</p>
-        <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md ${t.chip}`}>{icon}</span>
+    <section className="rounded-md border p-4" aria-labelledby="team-breakup">
+      <h2 id="team-breakup" className="text-sm font-semibold text-foreground">Team breakup</h2>
+      <p className="mb-3 text-xs text-muted-foreground">Follow-ups show done today / target of today.</p>
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead>
+            <tr>
+              <th scope="col" rowSpan={2} className={`${th} text-left align-bottom`}>SC</th>
+              {FOLLOW_UPS.map((g) => <th key={g.title} scope="colgroup" colSpan={g.cards.length} className={`${th} text-center`}>{g.title}</th>)}
+              <th scope="colgroup" colSpan={ORDERS.length} className={`${th} text-center`}>Orders</th>
+            </tr>
+            <tr>
+              {cards.map((c) => <th key={c.key} scope="col" className={`${th} text-right`}>{c.short}</th>)}
+              {ORDERS.map((o) => <th key={o.key} scope="col" className={`${th} text-right`}>{o.short}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.sc || "none"}>
+                <th scope="row" className="whitespace-nowrap border-b px-3 py-2 text-left font-medium text-foreground">{r.sc || "No SC assigned"}</th>
+                {cards.map((c) => {
+                  const done = Number(r[`${c.key}_done`])
+                  return <td key={c.key} className={td}>{done}/{done + Number(r[`${c.key}_pending`])}</td>
+                })}
+                {ORDERS.map((o) => (
+                  <td key={o.key} className={td} title={o.money ? rupees(r[o.key]) : undefined}>{o.money ? shortRupees(r[o.key]) : num(r[o.key])}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
-      {loaded ? (
-        <p className="ml-1 mt-0.5 text-xl font-semibold leading-7 tabular-nums text-foreground">{value}</p>
-      ) : (
-        <div className="ml-1 mt-1 h-6 w-14 animate-pulse rounded bg-secondary" role="status" aria-label="Loading" />
-      )}
-      {loaded && caption && (
-        <p className="ml-1 mt-1 truncate text-xs text-muted-foreground">{caption}</p>
-      )}
-      {loaded && !caption && (
-        <p
-          className={`ml-1 mt-1 flex items-center gap-1 truncate text-xs ${
-            trend === "up" ? "text-success" : trend === "down" ? "text-destructive" : "text-muted-foreground"
-          }`}
-        >
-          {trend === "up" ? (
-            <TrendingUpIcon className="h-3.5 w-3.5 shrink-0" />
-          ) : trend === "down" ? (
-            <TrendingDownIcon className="h-3.5 w-3.5 shrink-0" />
-          ) : (
-            <MinusIcon className="h-3.5 w-3.5 shrink-0" />
-          )}
-          <span className="truncate">{pct === null ? "New" : `${pct > 0 ? "+" : ""}${pct}%`} {periodLabel}</span>
-        </p>
-      )}
-    </div>
+    </section>
   )
 }
 

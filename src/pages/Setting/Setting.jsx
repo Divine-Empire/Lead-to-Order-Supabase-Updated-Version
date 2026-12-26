@@ -24,6 +24,12 @@ const CATEGORIES = [
 ]
 const CATEGORY_LABEL = { whatsapp: 'WhatsApp', email: 'Email', both: 'WhatsApp + Email' }
 
+// login.job_role values (Database/76_job_role.sql)
+const JOB_ROLES = {
+  admin: 'Admin', sc: 'SC', crm: 'CRM', field_sales: 'Field Sales', service_engineer: 'Service Engineer',
+  warehouse: 'Warehouse', accountant: 'Accountant', calibration: 'Calibration', purchaser: 'Purchaser'
+}
+
 function Setting() {
   const authContext = useContext(AuthContext) || {}
   const {
@@ -58,7 +64,7 @@ function Setting() {
     restrictedLeadSources: [],
     fosAlternateAccess: [],
     pageAccess: NEW_USER_PAGES,
-    whatsappNumber: '', email: '', position: '', department: '', canLogin: true,
+    whatsappNumber: '', email: '', position: '', department: '', canLogin: true, jobRole: '', isHod: false,
     notifyEvents: []
   })
   // Names seen as receiver / assigned person on enquiries and leads (FOS Enquiries picker)
@@ -124,6 +130,8 @@ function Setting() {
     position: u.profile?.position || '',
     department: u.profile?.department || '',
     canLogin: u.can_login !== false,
+    jobRole: u.job_role || '',
+    isHod: Boolean(u.is_hod),
     // Admins see every page (no list stored); others come back with their explicit list.
     pageAccess: u.role === 'admin' ? DEFAULT_USER_PAGES : (Array.isArray(u.pages) ? u.pages : [])
   }))
@@ -250,7 +258,7 @@ function Setting() {
 
   const openAddModal = () => {
     setModalMode('add')
-    setFormData({ username: '', password: '', userType: 'user', fullName: '', restrictedLeadSources: [], fosAlternateAccess: [], pageAccess: NEW_USER_PAGES, whatsappNumber: '', email: '', position: '', department: '', canLogin: true, notifyEvents: [] })
+    setFormData({ username: '', password: '', userType: 'user', fullName: '', restrictedLeadSources: [], fosAlternateAccess: [], pageAccess: NEW_USER_PAGES, whatsappNumber: '', email: '', position: '', department: '', canLogin: true, jobRole: '', isHod: false, notifyEvents: [] })
     setFosNameQuery('')
     setShowFormPassword(false)
     setIsModalOpen(true)
@@ -273,6 +281,8 @@ function Setting() {
       position: user.position || '',
       department: user.department || '',
       canLogin: user.canLogin !== false,
+      jobRole: user.jobRole || '',
+      isHod: Boolean(user.isHod),
       notifyEvents: rulesByUser.get(user.id)?.events || []
     })
     setFosNameQuery('')
@@ -394,6 +404,8 @@ function Setting() {
       full_name: fullName,
       role: formData.userType,
       can_login: canLogin,
+      job_role: formData.jobRole,
+      is_hod: formData.isHod,
       profile: {
         whatsapp_number: whatsapp || null,
         email: email || null,
@@ -610,6 +622,9 @@ function Setting() {
                       {!user.canLogin && (
                         <span className="mb-1 inline-flex items-center rounded-full border bg-secondary px-2 py-0.5 font-medium text-muted-foreground">Contact only</span>
                       )}
+                      {(user.jobRole || user.isHod) && (
+                        <p className="font-medium text-primary">{[JOB_ROLES[user.jobRole], user.isHod && 'HOD'].filter(Boolean).join(', ')}</p>
+                      )}
                       {user.position && <p className="font-medium text-foreground">{user.position}{user.department ? ` | ${user.department}` : ''}</p>}
                       {user.whatsappNumber && <p className="font-mono text-muted-foreground">{user.whatsappNumber}</p>}
                       {user.email && <p className="text-muted-foreground">{user.email}</p>}
@@ -621,7 +636,7 @@ function Setting() {
                           }).join(', ')}
                         </p>
                       )}
-                      {!user.position && !user.whatsappNumber && !user.email && user.canLogin && <span className="text-muted-foreground">-</span>}
+                      {!user.jobRole && !user.isHod && !user.position && !user.whatsappNumber && !user.email && user.canLogin && <span className="text-muted-foreground">-</span>}
                     </td>
                   </tr>
                 )
@@ -847,6 +862,28 @@ function Setting() {
                   placeholder="Optional"
                 />
               </div>
+              <div>
+                <label htmlFor="user-job-role" className="mb-1 block text-sm font-medium text-foreground">Job Role</label>
+                <select
+                  id="user-job-role"
+                  value={formData.jobRole}
+                  onChange={(e) => setFormData({...formData, jobRole: e.target.value})}
+                  className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus:border-primary focus:outline-none"
+                >
+                  <option value="">Not set</option>
+                  {Object.entries(JOB_ROLES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                </select>
+                <p className="mt-1 text-xs text-muted-foreground">Decides the dashboard only, not page access.</p>
+              </div>
+              <label className="flex items-center gap-2 text-sm font-medium text-foreground">
+                <input
+                  type="checkbox"
+                  checked={formData.isHod}
+                  onChange={(e) => setFormData({...formData, isHod: e.target.checked})}
+                  className="h-4 w-4 accent-primary"
+                />
+                HOD (sees the whole team on the dashboard)
+              </label>
             </div>
             <label className="flex items-center gap-2 text-sm font-medium text-foreground">
               <input
