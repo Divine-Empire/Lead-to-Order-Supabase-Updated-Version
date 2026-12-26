@@ -1,7 +1,23 @@
-// DashboardMetrics.jsx - follow-up cards with today's done/target circle, pipeline / conversion / lost cards, and the
+// DashboardMetrics.jsx - follow-up cards with today's done/target circle, pipeline / conversion / lost cards,
+// this month against last month, and the
 // per-SC breakup for admins and HODs. Numbers: lto_dashboard_sc_metrics, one row per SC (scRows).
 
 import { AlertCircleIcon } from "../Icons"
+import { todayIST } from "../../utils/dashboardMetrics"
+
+// The theme's success colour is a dark olive that reads as grey when tinted, so green is emerald here.
+const TONES = {
+  green: { text: "text-emerald-700", stroke: "stroke-emerald-500", soft: "bg-emerald-50", pill: "bg-emerald-100 text-emerald-800" },
+  amber: { text: "text-warning-foreground", stroke: "stroke-warning", soft: "bg-warning/15", pill: "bg-warning/15 text-warning-foreground" },
+  red: { text: "text-destructive", stroke: "stroke-destructive", soft: "bg-destructive/5", pill: "bg-destructive/10 text-destructive" },
+  none: { text: "text-foreground", stroke: "stroke-primary", soft: "bg-card", pill: "bg-secondary text-muted-foreground" },
+}
+// Share of today's target that is done.
+const progressTone = (done, target) => {
+  if (target === 0) return "none"
+  const share = done / target
+  return share >= 0.8 ? "green" : share >= 0.4 ? "amber" : "red"
+}
 
 const FOLLOW_UPS = [
   {
@@ -24,6 +40,7 @@ const FOLLOW_UPS = [
 const ORDERS = [
   {
     title: "Pipeline",
+    tone: "amber",
     note: "Open now",
     cards: [
       { key: "pipeline_count", label: "Open enquiries / leads", short: "Open" },
@@ -32,6 +49,7 @@ const ORDERS = [
   },
   {
     title: "Conversion",
+    tone: "green",
     note: "Today",
     cards: [
       { key: "received_count", label: "Received orders", short: "Received" },
@@ -40,12 +58,21 @@ const ORDERS = [
   },
   {
     title: "Lost details",
+    tone: "red",
     note: "Today",
     cards: [
       { key: "lost_count", label: "Lost orders", short: "Lost" },
       { key: "lost_value", label: "Lost orders value", short: "Value", money: true },
     ],
   },
+]
+
+// month_* = 1st of this month till today, prev_* = the same days of last month.
+const MONTHLY = [
+  { key: "leads", label: "Total leads" },
+  { key: "moved", label: "Leads moved to Enquiry Tracker" },
+  { key: "received_count", label: "Orders received" },
+  { key: "received_value", label: "Orders value without tax", money: true },
 ]
 
 const num = (n) => Number(n || 0).toLocaleString("en-IN")
@@ -56,6 +83,13 @@ const shortRupees = (n) => {
   if (v >= 1e5) return `₹${(v / 1e5).toFixed(2)} L`
   return rupees(v)
 }
+// "1-26 Dec" and the same days of last month, cut to its last day (31 Mar -> 1-28 Feb), as in the SQL.
+const monthRanges = () => {
+  const [y, m, day] = todayIST().split("-").map(Number)
+  const label = (d) => `1–${d.getDate()} ${d.toLocaleString("en-IN", { month: "short" })}`
+  const prevLast = new Date(y, m - 1, 0).getDate()
+  return { month: label(new Date(y, m - 1, day)), prev: label(new Date(y, m - 2, Math.min(day, prevLast))) }
+}
 const sum = (rows, key) => rows.reduce((total, row) => total + Number(row[key] || 0), 0)
 
 function DashboardMetrics({ scRows, isLoading, error, toolbar, wholeTeam, scFilter = "all" }) {
@@ -64,22 +98,33 @@ function DashboardMetrics({ scRows, isLoading, error, toolbar, wholeTeam, scFilt
   const rows = wholeTeam && scFilter !== "all" ? allRows.filter((r) => r.sc === scFilter) : allRows
 
   return (
-    <section className="space-y-3 rounded-lg border bg-card p-4 shadow-sm" aria-label="Dashboard metrics">
-      <div className="flex min-h-8 flex-wrap items-center justify-between gap-3">
-        <h1 className="text-base font-semibold text-foreground">Sales Coordinator&apos;s Dashboard</h1>
+    // No padding: the cards fill the master card, the 1px gaps over the border colour draw the dividers.
+    <section className="grid gap-px overflow-hidden rounded-lg border bg-border shadow-sm" aria-label="Dashboard metrics">
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-3 bg-card px-4 py-3">
+        <div>
+          <h1 className="text-base font-semibold text-foreground">Sales Coordinator&apos;s Dashboard</h1>
+          <p className="text-xs text-muted-foreground">
+            Follow-ups done today:{" "}
+            <span className={TONES.green.text}>● 80% or more</span>{" "}
+            <span className="whitespace-nowrap text-foreground"><span className="text-warning">●</span> 40–79%</span>{" "}
+            <span className={TONES.red.text}>● below 40%</span>
+          </p>
+        </div>
         {toolbar}
       </div>
 
       {error && !isLoading && (
-        <div role="alert" className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          <AlertCircleIcon className="h-4 w-4 shrink-0" />
-          <span>Unable to load dashboard metrics ({error}). Try refreshing the page.</span>
+        <div role="alert" className="bg-card">
+          <p className="flex items-center gap-2 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+            <AlertCircleIcon className="h-4 w-4 shrink-0" />
+            <span>Unable to load dashboard metrics ({error}). Try refreshing the page.</span>
+          </p>
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-px xl:grid-cols-2">
         {FOLLOW_UPS.map((group) => (
-          <section key={group.title} className="rounded-md border p-4">
+          <section key={group.title} className="bg-card p-4">
             <h2 className="mb-3 text-sm font-semibold text-foreground">{group.title}</h2>
             <div className="grid grid-cols-3 gap-2">
               {group.cards.map((c) => (
@@ -96,9 +141,10 @@ function DashboardMetrics({ scRows, isLoading, error, toolbar, wholeTeam, scFilt
         ))}
       </div>
 
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-px lg:grid-cols-3">
         {ORDERS.map((group) => (
-          <section key={group.title} className="rounded-md border p-4">
+          <section key={group.title} className="bg-card">
+           <div className={`h-full p-4 ${TONES[group.tone].soft}`}>
             <div className="mb-3 flex items-baseline justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">{group.title}</h2>
               <span className="text-xs text-muted-foreground">{group.note}</span>
@@ -110,7 +156,7 @@ function DashboardMetrics({ scRows, isLoading, error, toolbar, wholeTeam, scFilt
                   <div key={o.key}>
                     <p className="text-xs text-muted-foreground">{o.label}</p>
                     {loaded ? (
-                      <p className="mt-0.5 text-xl font-semibold leading-7 tabular-nums text-foreground" title={o.money ? rupees(value) : undefined}>
+                      <p className={`mt-0.5 text-xl font-semibold leading-7 tabular-nums ${loaded && value > 0 ? TONES[group.tone].text : "text-foreground"}`} title={o.money ? rupees(value) : undefined}>
                         {o.money ? shortRupees(value) : num(value)}
                       </p>
                     ) : (
@@ -120,9 +166,12 @@ function DashboardMetrics({ scRows, isLoading, error, toolbar, wholeTeam, scFilt
                 )
               })}
             </div>
+           </div>
           </section>
         ))}
       </div>
+
+      <MonthlyCard rows={rows} loaded={loaded} wholeTeam={wholeTeam} />
 
       {wholeTeam && loaded && rows.length > 0 && <TeamTable rows={rows} />}
     </section>
@@ -138,38 +187,116 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS
 function TargetRing({ label, loaded, done, pending }) {
   const target = done + pending
   const share = loaded && target > 0 ? done / target : 0
+  const tone = TONES[loaded ? progressTone(done, target) : "none"]
   return (
     <div className="flex flex-col items-center gap-1 text-center">
       <div className="relative h-20 w-20">
         <svg viewBox="0 0 80 80" className="h-full w-full -rotate-90" aria-hidden="true">
           <circle cx="40" cy="40" r={RADIUS} fill="none" strokeWidth="6" className="stroke-secondary" />
-          {share > 0 && (
-            <circle
-              cx="40" cy="40" r={RADIUS} fill="none" strokeWidth="6" strokeLinecap="round"
-              strokeDasharray={`${share * CIRCUMFERENCE} ${CIRCUMFERENCE}`}
-              className={share === 1 ? "stroke-success" : "stroke-primary"}
-            />
-          )}
+          <circle
+            cx="40" cy="40" r={RADIUS} fill="none" strokeWidth="6" strokeLinecap="round"
+            strokeDasharray={`${share * CIRCUMFERENCE} ${CIRCUMFERENCE}`}
+            className={`transition-all duration-700 motion-reduce:transition-none ${share > 0 ? tone.stroke : "opacity-0"}`}
+          />
         </svg>
-        <span className="absolute inset-0 flex items-center justify-center text-xs font-semibold tabular-nums text-foreground">
+        <span className={`absolute inset-0 flex items-center justify-center text-xs font-semibold tabular-nums ${tone.text}`}>
           {loaded ? <span aria-label={`${done} done out of ${target}`}>{done}/{target}</span> : <Skeleton />}
         </span>
       </div>
       <p className="text-xs font-medium text-foreground">{label}</p>
-      {loaded && <p className="text-xs text-muted-foreground">{target === 0 ? "Nothing due" : `${num(pending)} pending`}</p>}
+      {loaded && <p className={`rounded-full px-2 py-0.5 text-xs ${tone.pill}`}>{target === 0 ? "Nothing due" : `${num(pending)} pending`}</p>}
     </div>
+  )
+}
+
+// Change against last month: green up, red down.
+function Change({ now, before }) {
+  if (!now && !before) return null
+  if (now === before) return <span className={`rounded-full px-1.5 py-0.5 text-xs ${TONES.none.pill}`}>No change</span>
+  const up = now > before
+  // Nothing last month: there is no percentage to give.
+  const text = before === 0 ? "New" : `${num(Math.round((Math.abs(now - before) / before) * 100))}%`
+  return (
+    <span className={`whitespace-nowrap rounded-full px-1.5 py-0.5 text-xs font-medium ${TONES[up ? "green" : "red"].pill}`}>
+      <span aria-hidden="true">{up ? "▲" : "▼"}</span><span className="sr-only">{up ? "Up" : "Down"}</span> {text}
+    </span>
+  )
+}
+
+function MonthlyCard({ rows, loaded, wholeTeam }) {
+  const ranges = monthRanges()
+  const show = (m, n) => (m.money ? shortRupees(n) : num(n))
+  const th = "whitespace-nowrap border-b px-3 py-2 font-medium text-muted-foreground"
+  return (
+    <section className="bg-card p-4" aria-labelledby="monthly-card">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="monthly-card" className="text-sm font-semibold text-foreground">This month vs last month</h2>
+        <span className="text-xs text-muted-foreground">{ranges.month} against {ranges.prev}</span>
+      </div>
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {MONTHLY.map((m) => {
+          const now = sum(rows, `month_${m.key}`)
+          const before = sum(rows, `prev_${m.key}`)
+          return (
+            <div key={m.key}>
+              <p className="text-xs text-muted-foreground">{m.label}</p>
+              {loaded ? (
+                <>
+                  <p className="mt-0.5 flex flex-wrap items-center gap-2">
+                    <span className="text-xl font-semibold leading-7 tabular-nums text-foreground" title={m.money ? rupees(now) : undefined}>{show(m, now)}</span>
+                    <Change now={now} before={before} />
+                  </p>
+                  <p className="text-xs text-muted-foreground" title={m.money ? rupees(before) : undefined}>Last month {show(m, before)}</p>
+                </>
+              ) : (
+                <Skeleton />
+              )}
+            </div>
+          )
+        })}
+      </div>
+      {wholeTeam && loaded && rows.length > 0 && (
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr>
+                <th scope="col" className={`${th} text-left`}>SC</th>
+                {MONTHLY.map((m) => <th key={m.key} scope="col" className={`${th} text-right`}>{m.label}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.sc || "none"} className="hover:bg-secondary/60">
+                  <th scope="row" className="whitespace-nowrap border-b px-3 py-2 text-left font-medium text-foreground">{r.sc || "No SC assigned"}</th>
+                  {MONTHLY.map((m) => {
+                    const now = Number(r[`month_${m.key}`])
+                    const before = Number(r[`prev_${m.key}`])
+                    return (
+                      <td key={m.key} className="whitespace-nowrap border-b px-3 py-2 text-right tabular-nums">
+                        <span className="font-medium text-foreground">{show(m, now)}</span>{" "}
+                        <span className="text-muted-foreground">(last {show(m, before)})</span>{" "}
+                        <span className="inline-block min-w-16"><Change now={now} before={before} /></span>
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   )
 }
 
 function TeamTable({ rows }) {
   const cards = FOLLOW_UPS.flatMap((g) => g.cards)
-  const orders = ORDERS.flatMap((g) => g.cards)
+  const orders = ORDERS.flatMap((g) => g.cards.map((c) => ({ ...c, tone: g.tone })))
   const th = "whitespace-nowrap border-b px-3 py-2 font-medium text-muted-foreground"
   const td = "whitespace-nowrap border-b px-3 py-2 text-right tabular-nums"
   return (
-    <section className="rounded-md border p-4" aria-labelledby="team-breakup">
+    <section className="bg-card p-4" aria-labelledby="team-breakup">
       <h2 id="team-breakup" className="text-sm font-semibold text-foreground">Team breakup</h2>
-      <p className="mb-3 text-xs text-muted-foreground">Follow-ups show done today / target of today. Pipeline is open now; conversion and lost are for today.</p>
       <div className="overflow-x-auto">
         <table className="w-full text-xs">
           <thead>
@@ -184,14 +311,15 @@ function TeamTable({ rows }) {
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.sc || "none"}>
+              <tr key={r.sc || "none"} className="hover:bg-secondary/60">
                 <th scope="row" className="whitespace-nowrap border-b px-3 py-2 text-left font-medium text-foreground">{r.sc || "No SC assigned"}</th>
                 {cards.map((c) => {
                   const done = Number(r[`${c.key}_done`])
-                  return <td key={c.key} className={td}>{done}/{done + Number(r[`${c.key}_pending`])}</td>
+                  const target = done + Number(r[`${c.key}_pending`])
+                  return <td key={c.key} className={td}><span className={`rounded-full px-1.5 py-0.5 ${TONES[progressTone(done, target)].pill}`}>{done}/{target}</span></td>
                 })}
                 {orders.map((o) => (
-                  <td key={o.key} className={td} title={o.money ? rupees(r[o.key]) : undefined}>{o.money ? shortRupees(r[o.key]) : num(r[o.key])}</td>
+                  <td key={o.key} className={`${td} ${Number(r[o.key]) > 0 ? TONES[o.tone].text : "text-muted-foreground"}`} title={o.money ? rupees(r[o.key]) : undefined}>{o.money ? shortRupees(r[o.key]) : num(r[o.key])}</td>
                 ))}
               </tr>
             ))}

@@ -3,6 +3,8 @@
 --   p_from/p_to  IST dates for lost / received only; the follow-up cards are always "today", the pipeline is "now".
 -- pipeline_* = every open record of the Enquiry Tracker's Pending tab, quoted or not; value = items (without freight
 -- and tax) of the last make-quotation row's quotation number, or the value typed there when that number has no items.
+-- month_* = 1st of this month till today, prev_* = the same days of last month (31 Mar compares with 1-28 Feb).
+-- moved = the lead got its first "enquiry received = yes", which is what puts it in the Enquiry Tracker.
 -- For each follow-up card: *_pending = still to do now, *_done = was due when the day started (or was
 -- never called) and got handled today. Target Y = pending + done, so it does not shrink as work is done.
 -- created_at in these tables is UTC without a zone; +5:30 gives the IST day.
@@ -20,17 +22,23 @@ RETURNS TABLE (
   enq_new_pending bigint, enq_new_done bigint,
   lost_count bigint, lost_value numeric,
   received_count bigint, received_value numeric,
-  pipeline_count bigint, pipeline_value numeric)
+  pipeline_count bigint, pipeline_value numeric,
+  month_leads bigint, prev_leads bigint, month_moved bigint, prev_moved bigint,
+  month_received_count bigint, prev_received_count bigint,
+  month_received_value numeric, prev_received_value numeric)
 LANGUAGE sql STABLE SET search_path TO 'public' AS $$
 WITH d AS (
   SELECT t AS today, t::timestamp - interval '330 minutes' AS day_start,
          p_from::timestamp - interval '330 minutes' AS from_ts,
-         (p_to + 1)::timestamp - interval '330 minutes' AS to_ts
+         (p_to + 1)::timestamp - interval '330 minutes' AS to_ts,
+         date_trunc('month', t) - interval '330 minutes' AS month_ts,
+         date_trunc('month', t) - interval '1 month 330 minutes' AS prev_ts,
+         (t - interval '1 month')::date + 1 - interval '330 minutes' AS prev_end
     FROM (SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date AS t) x
 ),
 -- ---- leads (Call Tracker) ----
 calls AS (
-  SELECT c.lead_id, c.sc_name, c.next_call_date, c.created_at >= d.day_start AS is_today,
+  SELECT c.lead_id, c.sc_name, c.next_call_date, c.created_at, lower(c.enquiry_received_status) = 'yes' AS yes, c.created_at >= d.day_start AS is_today,
          lower(coalesce(c.enquiry_received_status, '')) NOT IN ('yes', 'not-interested') AS open,
          row_number() OVER (PARTITION BY c.lead_id ORDER BY c.created_at DESC, c.id) AS rn,
          row_number() OVER (PARTITION BY c.lead_id, c.created_at >= d.day_start ORDER BY c.created_at DESC, c.id) AS rn_day
@@ -39,6 +47,7 @@ calls AS (
 call_state AS (
   SELECT lead_id,
          max(sc_name) FILTER (WHERE rn = 1) AS sc_name,
+         min(created_at) FILTER (WHERE yes) AS moved_at,
          bool_or(is_today) AS touched,
          bool_or(NOT is_today) AS had_before,
          -- a pending record without a date would otherwise be on no card, so it counts as overdue
@@ -51,8 +60,10 @@ call_state AS (
 lead_rows AS (
   SELECT coalesce(s.sc_name, l.sc_name) AS sc, s.due_now, s.due_before,
          coalesce(s.touched, false) AS touched, coalesce(s.had_before, false) AS had_before,
-         s.lead_id IS NULL AS never_called
-    FROM lto_leads l LEFT JOIN call_state s ON s.lead_id = l.id
+         s.lead_id IS NULL AS never_called,
+         CASE WHEN l.created_at >= d.month_ts THEN 'month' WHEN l.created_at >= d.prev_ts AND l.created_at < d.prev_end THEN 'prev' END AS made_in,
+         CASE WHEN s.moved_at >= d.month_ts THEN 'month' WHEN s.moved_at >= d.prev_ts AND s.moved_at < d.prev_end THEN 'prev' END AS moved_in
+    FROM lto_leads l CROSS JOIN d LEFT JOIN call_state s ON s.lead_id = l.id
    WHERE s.lead_id IS NOT NULL OR l.planned_at IS NOT NULL
 ),
 -- ---- enquiries + leads (Enquiry Tracker) ----
@@ -108,6 +119,8 @@ enq_rows AS (
          CASE WHEN NOT s.closed THEN s.due_now END AS due_now,
          CASE WHEN NOT s.closed_before THEN s.due_before END AS due_before,
          (d.from_ts IS NULL OR s.decided_at >= d.from_ts) AND (d.to_ts IS NULL OR s.decided_at < d.to_ts) AS in_range,
+         CASE WHEN s.decision <> 'yes' THEN NULL WHEN s.decided_at >= d.month_ts THEN 'month'
+              WHEN s.decided_at >= d.prev_ts AND s.decided_at < d.prev_end THEN 'prev' END AS received_in,
          NOT s.closed AS open, coalesce(q.total, s.quote_value) AS open_value
     FROM stage_state s CROSS JOIN d
     LEFT JOIN lto_enquiries e ON e.id = s.rid
@@ -116,7 +129,7 @@ enq_rows AS (
     LEFT JOIN quote_items q ON q.quote_no = s.quote_no
    WHERE e.id IS NOT NULL OR l.id IS NOT NULL
   UNION ALL
-  SELECT e.sales_coordinator_name, false, false, false, false, NULL, NULL, true, NULL, NULL, false, true, NULL
+  SELECT e.sales_coordinator_name, false, false, false, false, NULL, NULL, true, NULL, NULL, false, NULL, true, NULL
     FROM lto_enquiries e WHERE NOT EXISTS (SELECT 1 FROM lto_enquiry_tracker t WHERE t.enquiry_id = e.id)
 ),
 flags AS (
@@ -125,14 +138,14 @@ flags AS (
          never_called AS f, touched AND NOT had_before AS g,
          false AS h, false AS i, false AS j, false AS k, false AS l, false AS m,
          false AS lost, false AS received, NULL::numeric AS val,
-         false AS open, NULL::numeric AS open_value
+         false AS open, NULL::numeric AS open_value, made_in, moved_in, NULL AS received_in
     FROM lead_rows
   UNION ALL
   SELECT sc, false, false, false, false, false, false,
          due_now = 'today', touched AND due_before = 'today' AND due_now IS DISTINCT FROM 'today',
          due_now = 'overdue', touched AND due_before = 'overdue' AND due_now IS DISTINCT FROM 'overdue',
          waiting AND NOT followed, quoted AND followed AND touched AND NOT followed_before,
-         decision = 'no' AND in_range, decision = 'yes' AND in_range, quote_value, open, open_value
+         decision = 'no' AND in_range, decision = 'yes' AND in_range, quote_value, open, open_value, NULL, NULL, received_in
     FROM enq_rows
 )
 SELECT coalesce(upper(btrim(f.sc)), '') AS sc,
@@ -141,11 +154,16 @@ SELECT coalesce(upper(btrim(f.sc)), '') AS sc,
        count(*) FILTER (WHERE j), count(*) FILTER (WHERE k), count(*) FILTER (WHERE f.l), count(*) FILTER (WHERE m),
        count(*) FILTER (WHERE lost), coalesce(sum(val) FILTER (WHERE lost), 0),
        count(*) FILTER (WHERE received), coalesce(sum(val) FILTER (WHERE received), 0),
-       count(*) FILTER (WHERE f.open), coalesce(sum(open_value) FILTER (WHERE f.open), 0)
+       count(*) FILTER (WHERE f.open), coalesce(sum(open_value) FILTER (WHERE f.open), 0),
+       count(*) FILTER (WHERE made_in = 'month'), count(*) FILTER (WHERE made_in = 'prev'),
+       count(*) FILTER (WHERE moved_in = 'month'), count(*) FILTER (WHERE moved_in = 'prev'),
+       count(*) FILTER (WHERE received_in = 'month'), count(*) FILTER (WHERE received_in = 'prev'),
+       coalesce(sum(val) FILTER (WHERE received_in = 'month'), 0), coalesce(sum(val) FILTER (WHERE received_in = 'prev'), 0)
   FROM flags f
  WHERE (p_sc IS NULL OR upper(btrim(f.sc)) IN (SELECT upper(btrim(x)) FROM unnest(p_sc) x))
  GROUP BY 1
-HAVING bool_or(a OR b OR c OR e OR f.f OR g OR h OR i OR j OR k OR f.l OR m OR lost OR received OR f.open)
+HAVING bool_or(a OR b OR c OR e OR f.f OR g OR h OR i OR j OR k OR f.l OR m OR lost OR received OR f.open
+               OR coalesce(made_in, moved_in, received_in) IS NOT NULL)
  ORDER BY 1;
 $$;
 GRANT EXECUTE ON FUNCTION public.lto_dashboard_sc_metrics(text[], date, date) TO anon, authenticated, service_role;

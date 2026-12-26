@@ -3,8 +3,8 @@ import { useState, useEffect, useContext } from "react"
 import { AuthContext } from "../App"
 import supabase from "./supabase"
 
-// Received and lost orders are today's only (IST, as in the SQL). en-CA = yyyy-mm-dd.
-const todayIST = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })
+// Today in IST, as in the SQL. en-CA = yyyy-mm-dd. Received and lost orders are today's only.
+export const todayIST = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })
 
 // Short-lived cache so coming back to the dashboard within a minute shows the
 // numbers straight away. Keyed by the exact request, so a different user
