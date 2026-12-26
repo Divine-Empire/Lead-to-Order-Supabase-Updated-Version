@@ -1,10 +1,10 @@
 import { useState } from "react"
-import DashboardMetrics from "../../components/dashboard/DashboardMetrics"
+import DashboardMetrics, { FieldSalesSection } from "../../components/dashboard/DashboardMetrics"
 import { useDashboardMetrics } from "../../utils/dashboardMetrics"
 
 function Dashboard() {
   const [scFilter, setScFilter] = useState("all")
-  const { scRows, isUpdating, error, wholeTeam } = useDashboardMetrics()
+  const { scRows, isUpdating, error, wholeTeam, fieldOnly, fieldRows, fieldError } = useDashboardMetrics()
   const scNames = (scRows || []).map((r) => r.sc).filter(Boolean)
 
   const scSelect = wholeTeam && (
@@ -19,6 +19,9 @@ function Dashboard() {
     </select>
   )
 
+  const fieldSection = (wholeTeam || fieldOnly) && <FieldSalesSection rows={fieldRows} error={fieldError} wholeTeam={wholeTeam} />
+  if (fieldOnly) return <section className="@container -m-4 overflow-hidden border-b md:-m-6" aria-label="Dashboard metrics">{fieldSection}</section>
+
   return (
     <DashboardMetrics
       scRows={scRows}
@@ -27,7 +30,9 @@ function Dashboard() {
       toolbar={scSelect}
       wholeTeam={wholeTeam}
       scFilter={scFilter}
-    />
+    >
+      {fieldSection}
+    </DashboardMetrics>
   )
 }
 

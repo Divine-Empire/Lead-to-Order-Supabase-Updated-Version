@@ -68,6 +68,27 @@ const ORDERS = [
   },
 ]
 
+const FIELD_SALES = [
+  {
+    title: "Today's enquiries",
+    tone: "green",
+    note: "Received today",
+    cards: [
+      { key: "today_count", label: "Enquiries", short: "Enquiries" },
+      { key: "today_value", label: "Quotation value without tax", short: "Value", money: true },
+    ],
+  },
+  {
+    title: "Pipeline enquiries",
+    tone: "amber",
+    note: "Assigned, open now",
+    cards: [
+      { key: "open_count", label: "Open enquiries", short: "Open" },
+      { key: "open_value", label: "Quotation value without tax", short: "Value", money: true },
+    ],
+  },
+]
+
 // month_* = 1st of this month till today, prev_* = the same days of last month.
 const MONTHLY = [
   { key: "leads", label: "Total leads" },
@@ -94,7 +115,7 @@ const monthRanges = () => {
 const NO_ROWS = []
 const sum = (rows, key) => rows.reduce((total, row) => total + Number(row[key] || 0), 0)
 
-function DashboardMetrics({ scRows, isUpdating, error, toolbar, wholeTeam, scFilter = "all" }) {
+function DashboardMetrics({ scRows, isUpdating, error, toolbar, wholeTeam, scFilter = "all", children }) {
   const loaded = Boolean(scRows)
   const rows = useMemo(
     () => (scRows || []).filter((r) => !wholeTeam || scFilter === "all" || r.sc === scFilter),
@@ -152,39 +173,92 @@ function DashboardMetrics({ scRows, isUpdating, error, toolbar, wholeTeam, scFil
         ))}
       </div>
 
-      <div className="grid grid-cols-1 gap-px @3xl:grid-cols-3">
-        {ORDERS.map((group) => (
-          <section key={group.title} className="bg-card">
-           <div className={`h-full p-4 ${TONES[group.tone].soft}`}>
-            <div className="mb-3 flex items-baseline justify-between gap-2">
-              <h2 className="text-sm font-semibold text-foreground">{group.title}</h2>
-              <span className="text-xs text-muted-foreground">{group.note}</span>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              {group.cards.map((o) => {
-                const value = sum(rows, o.key)
-                return (
-                  <div key={o.key}>
-                    <p className="text-xs text-muted-foreground">{o.label}</p>
-                    {loaded ? (
-                      <p className={`mt-0.5 text-xl font-semibold leading-7 tabular-nums ${value > 0 ? TONES[group.tone].text : "text-foreground"}`} title={o.money ? rupees(value) : undefined}>
-                        {o.money ? shortRupees(value) : num(value)}
-                      </p>
-                    ) : (
-                      <Skeleton />
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-           </div>
-          </section>
-        ))}
-      </div>
+      <TotalCards groups={ORDERS} rows={rows} loaded={loaded} columns="@4xl:grid-cols-3" />
 
       <MonthlyCard rows={rows} tableRows={tableRows} loaded={loaded} />
 
       {tableRows.length > 0 && <TeamTable rows={tableRows} />}
+
+      {children}
+    </section>
+  )
+}
+
+// Coloured cards with a count and its full rupee value, summed over the rows.
+function TotalCards({ groups, rows, loaded, columns }) {
+  return (
+    <div className={`grid grid-cols-1 gap-px ${columns}`}>
+      {groups.map((group) => (
+        <section key={group.title} className="bg-card">
+         <div className={`h-full p-4 ${TONES[group.tone].soft}`}>
+          <div className="mb-3 flex items-baseline justify-between gap-2">
+            <h2 className="text-sm font-semibold text-foreground">{group.title}</h2>
+            <span className="text-xs text-muted-foreground">{group.note}</span>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            {group.cards.map((o) => {
+              const value = sum(rows, o.key)
+              return (
+                <div key={o.key}>
+                  <p className="text-xs text-muted-foreground">{o.label}</p>
+                  {loaded ? (
+                    <p className={`mt-0.5 text-xl font-semibold leading-7 tabular-nums @4xl:text-base @4xl:leading-7 @6xl:text-xl ${value > 0 ? TONES[group.tone].text : "text-foreground"}`}>
+                      {o.money ? rupees(value) : num(value)}
+                    </p>
+                  ) : (
+                    <Skeleton />
+                  )}
+                </div>
+              )
+            })}
+          </div>
+         </div>
+        </section>
+      ))}
+    </div>
+  )
+}
+
+// Rows of lto_dashboard_field_sales; the row without a person is the team total, where a shared enquiry counts once.
+export function FieldSalesSection({ rows, error, wholeTeam }) {
+  const people = wholeTeam ? (rows || []).filter((r) => r.person) : NO_ROWS
+  const columns = FIELD_SALES.flatMap((g) => g.cards.map((c) => ({ ...c, tone: g.tone })))
+  const th = "whitespace-nowrap border-b px-3 py-2 font-medium text-muted-foreground"
+  return (
+    <section className="grid grid-cols-1 gap-px bg-border" aria-labelledby="field-sales">
+      <h2 id="field-sales" className="bg-card px-4 py-3 text-base font-semibold text-foreground">Field Sales Persons</h2>
+      {error && (
+        <p role="alert" className="bg-card px-4 py-3 text-sm text-destructive">Unable to load field sales numbers ({error}). Try refreshing the page.</p>
+      )}
+      <TotalCards groups={FIELD_SALES} rows={(rows || NO_ROWS).filter((r) => !r.person)} loaded={Boolean(rows)} columns="@3xl:grid-cols-2" />
+      {people.length > 0 && (
+        <div className="bg-card p-4">
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr>
+                  <th scope="col" rowSpan={2} className={`${th} text-left align-bottom`}>Field person</th>
+                  {FIELD_SALES.map((g) => <th key={g.title} scope="colgroup" colSpan={g.cards.length} className={`${th} text-center`}>{g.title}</th>)}
+                </tr>
+                <tr>{columns.map((c) => <th key={c.key} scope="col" className={`${th} text-right`}>{c.short}</th>)}</tr>
+              </thead>
+              <tbody>
+                {people.map((r) => (
+                  <tr key={r.person} className="hover:bg-secondary/60">
+                    <th scope="row" className="whitespace-nowrap border-b px-3 py-2 text-left font-medium text-foreground">{r.person}</th>
+                    {columns.map((c) => (
+                      <td key={c.key} className={`whitespace-nowrap border-b px-3 py-2 text-right tabular-nums ${Number(r[c.key]) > 0 ? TONES[c.tone].text : "text-muted-foreground"}`}>
+                        {c.money ? rupees(r[c.key]) : num(r[c.key])}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">An enquiry assigned to several people counts for each of them, but only once in the total.</p>
+        </div>
+      )}
     </section>
   )
 }
@@ -237,7 +311,7 @@ function Change({ now, before }) {
 
 function MonthlyCard({ rows, tableRows, loaded }) {
   const ranges = monthRanges()
-  const show = (m, n) => (m.money ? shortRupees(n) : num(n))
+  const show = (m, n) => (m.money ? rupees(n) : num(n))
   const th = "whitespace-nowrap border-b px-3 py-2 font-medium text-muted-foreground"
   return (
     <section className="bg-card p-4" aria-labelledby="monthly-card">
@@ -255,10 +329,10 @@ function MonthlyCard({ rows, tableRows, loaded }) {
               {loaded ? (
                 <>
                   <p className="mt-0.5 flex flex-wrap items-center gap-2">
-                    <span className="text-xl font-semibold leading-7 tabular-nums text-foreground" title={m.money ? rupees(now) : undefined}>{show(m, now)}</span>
+                    <span className="text-xl font-semibold leading-7 tabular-nums text-foreground">{show(m, now)}</span>
                     <Change now={now} before={before} />
                   </p>
-                  <p className="text-xs text-muted-foreground" title={m.money ? rupees(before) : undefined}>Last month {show(m, before)}</p>
+                  <p className="text-xs text-muted-foreground">Last month {show(m, before)}</p>
                 </>
               ) : (
                 <Skeleton />
@@ -278,7 +352,7 @@ function MonthlyCard({ rows, tableRows, loaded }) {
                 return (
                   <div key={m.key} className="flex flex-wrap items-center justify-between gap-x-2">
                     <dt className="text-muted-foreground">{m.label}</dt>
-                    <dd className="ml-auto flex items-center gap-1.5 tabular-nums">
+                    <dd className="ml-auto flex flex-wrap items-center justify-end gap-x-1.5 tabular-nums">
                       <span className="font-medium text-foreground">{show(m, now)}</span>
                       <span className="text-muted-foreground">(last {show(m, before)})</span>
                       <Change now={now} before={before} />

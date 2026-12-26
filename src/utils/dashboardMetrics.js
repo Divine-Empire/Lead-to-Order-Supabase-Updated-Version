@@ -1,4 +1,5 @@
-// The dashboard's one request: lto_dashboard_sc_metrics (Database/77_dashboard_sc_metrics.sql), one row per SC.
+// The dashboard's requests: lto_dashboard_sc_metrics (Database/77_dashboard_sc_metrics.sql), one row per SC, and
+// lto_dashboard_field_sales (Database/80_dashboard_field_sales.sql), one row per field person plus a team row.
 import { useEffect, useContext } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { AuthContext, DASHBOARD_STORAGE_KEY } from "../App"
@@ -26,6 +27,8 @@ const seesWholeTeam = (user, isAdmin) =>
 export function useDashboardMetrics() {
   const { currentUser = null, sessionChecked = true, isAdmin = () => false, getUsernamesToFilter = () => [] } = useContext(AuthContext) || {}
   const wholeTeam = seesWholeTeam(currentUser, isAdmin())
+  // A field person has no SC numbers, only the Field Sales section.
+  const fieldOnly = !wholeTeam && currentUser?.jobRole === "field_sales"
   const params = { p_sc: wholeTeam ? null : getUsernamesToFilter(), p_from: todayIST(), p_to: null }
   const request = JSON.stringify([currentUser?.loginId, params])
 
@@ -37,10 +40,24 @@ export function useDashboardMetrics() {
       if (rpcError) throw rpcError
       return rows || []
     },
+    enabled: !fieldOnly,
     staleTime: 60 * 1000,
     refetchOnWindowFocus: true,
     initialData: () => readSaved(request),
     initialDataUpdatedAt: 0, // saved numbers are always refreshed
+  })
+
+  const persons = wholeTeam ? null : [currentUser?.fullName]
+  const field = useQuery({
+    queryKey: ["dashboardFieldSales", currentUser?.loginId, persons],
+    queryFn: async () => {
+      const { data: rows, error: rpcError } = await supabase.rpc("lto_dashboard_field_sales", { p_persons: persons })
+      if (rpcError) throw rpcError
+      return rows || []
+    },
+    enabled: wholeTeam || fieldOnly,
+    staleTime: 60 * 1000,
+    refetchOnWindowFocus: true,
   })
 
   useEffect(() => {
@@ -53,5 +70,8 @@ export function useDashboardMetrics() {
     isUpdating: isFetching,
     error: isFetching || !error ? null : error.message || "Failed to load the dashboard.",
     wholeTeam,
+    fieldOnly,
+    fieldRows: sessionChecked ? field.data : undefined,
+    fieldError: field.isFetching || !field.error ? null : field.error.message || "Failed to load field sales.",
   }
 }
