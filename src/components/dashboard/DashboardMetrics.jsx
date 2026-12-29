@@ -74,8 +74,8 @@ const pipelineCard = (title, note, tone, key) => ({
   tone,
   note,
   cards: [
-    { key: `${key}_count`, label: "Open now" },
-    { key: `${key}_value`, label: "Value without tax", money: true },
+    { key: `${key}_count`, label: "Open now", short: "Open" },
+    { key: `${key}_value`, label: "Value without tax", short: "Value", money: true },
   ],
 })
 const ORDER_CARDS = [
@@ -106,42 +106,42 @@ const tillDateGroups = () => {
   ]
 }
 
-const THIS_WEEK = "Monday till today"
 // The visit types come with the numbers (visit_types of lto_dashboard_field_sales), so a new type needs no change here.
 const fieldSalesGroups = (visitTypes) => [
   {
     title: "Today's enquiries",
-    tone: "green",
-    note: "Received today",
+    tone: "none",
+    note: "Received",
     cards: [
       { key: "today_count", label: "Enquiries", short: "Enquiries" },
-      { key: "today_value", label: "Quotation value without tax", short: "Value", money: true },
+      { key: "today_value", label: "Value without tax", short: "Value", money: true },
     ],
   },
   {
-    title: "Pipeline enquiries",
-    tone: "amber",
-    note: "Assigned, open now",
+    title: "Today's quotations",
+    tone: "none",
+    note: "Assigned",
     cards: [
-      { key: "open_count", label: "Open enquiries", short: "Open" },
-      { key: "open_value", label: "Quotation value without tax", short: "Value", money: true },
+      { key: "quote_count", label: "Quotations", short: "Quotations" },
+      { key: "quote_value", label: "Value without tax", short: "Value", money: true },
     ],
   },
   {
     title: "This week's visits",
-    tone: "green",
-    note: THIS_WEEK,
+    tone: "none",
+    note: "Mon – today",
     cards: [
       { key: "visit_count", label: "Total visits", short: "Total" },
-      ...visitTypes.map((type) => ({ key: type, label: type, short: type })),
+      ...visitTypes.map((type) => ({ key: type, label: type, short: type, part: true })),
     ],
   },
   {
-    title: "This week's assigned visits",
-    tone: "amber",
-    note: THIS_WEEK,
-    cards: [{ key: "assigned_visit_count", label: "Assigned visits", short: "Assigned" }],
+    title: "Assigned visits",
+    tone: "none",
+    note: "Mon – today",
+    cards: [{ key: "assigned_visit_count", label: "Assigned", short: "Assigned" }],
   },
+  ...ORDER_CARDS,
 ]
 
 // month_* = 1st of this month till today, prev_* = the same days of last month.
@@ -249,7 +249,8 @@ function DashboardMetrics({ scRows, isUpdating, error, tillDateRows, tillDateErr
   )
 }
 
-// Coloured cards with a count and its full rupee value, summed over the rows.
+// Coloured cards with a count and its full rupee value, summed over the rows. Cards marked `part` split the count
+// before them and are a small list beside it.
 function TotalCards({ groups, rows, loaded, columns }) {
   return (
     <div className={`grid grid-cols-1 gap-px ${columns}`}>
@@ -260,8 +261,8 @@ function TotalCards({ groups, rows, loaded, columns }) {
             <h2 className="text-sm font-semibold text-foreground">{group.title}</h2>
             <span className="text-xs text-muted-foreground">{group.note}</span>
           </div>
-          <div className={`grid items-end gap-3 ${group.cards.length > 2 ? "grid-cols-2 @xl:grid-cols-3" : "grid-cols-[2fr_3fr]"}`}>
-            {group.cards.map((o) => {
+          <div className={`grid gap-3 ${group.cards.some((o) => o.part) ? "grid-cols-[auto_1fr]" : "grid-cols-[2fr_3fr] items-end"}`}>
+            {group.cards.filter((o) => !o.part).map((o) => {
               const value = sum(rows, o.key)
               return (
                 <div key={o.key}>
@@ -270,6 +271,16 @@ function TotalCards({ groups, rows, loaded, columns }) {
                 </div>
               )
             })}
+            {loaded && group.cards.some((o) => o.part) && (
+              <dl className="text-xs text-muted-foreground">
+                {group.cards.filter((o) => o.part).map((o) => (
+                  <div key={o.key} className="flex justify-between gap-2">
+                    <dt>{o.label}</dt>
+                    <dd className="font-medium tabular-nums text-foreground">{num(sum(rows, o.key))}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
           </div>
          </div>
         </section>
@@ -287,29 +298,66 @@ function CardNumber({ value, money, tone, loaded }) {
   )
 }
 
+export function FilterSelect({ label, all, names, value, onChange }) {
+  return (
+    <select
+      aria-label={label}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className="h-8 rounded-md border border-input bg-card px-2 text-xs focus:border-primary focus:outline-none"
+    >
+      <option value="all">{all}</option>
+      {names.map((name) => <option key={name} value={name}>{name}</option>)}
+    </select>
+  )
+}
+
 // Rows of lto_dashboard_field_sales; the row without a person is the team total, where a shared enquiry counts once.
 export function FieldSalesSection({ rows, error, wholeTeam }) {
   const all = (rows || NO_ROWS).map((r) => ({ ...r.visit_types, ...r }))
-  const people = wholeTeam ? all.filter((r) => r.person) : NO_ROWS
-  const total = all.filter((r) => !r.person)
+  const [picked, setPicked] = useState("all")
+  const names = all.map((r) => r.person).filter(Boolean)
+  // someone who left the list since they were picked: back to everyone
+  const person = names.includes(picked) ? picked : "all"
+  const people = wholeTeam ? all.filter((r) => r.person && (person === "all" || r.person === person)) : NO_ROWS
+  const total = all.filter((r) => r.person === (person === "all" ? "" : person))
   const groups = fieldSalesGroups(Object.keys(total[0]?.visit_types || {}))
   const columns = groupColumns(groups)
   const th = "border-b px-3 align-bottom py-2 font-medium text-muted-foreground"
   const groupTh = `px-3 pt-2 text-center align-bottom font-semibold text-foreground ${GROUP_EDGE}`
   return (
     <section className="grid grid-cols-1 gap-px bg-border" aria-labelledby="field-sales">
-      <h2 id="field-sales" className="bg-card px-4 py-3 text-base font-semibold text-foreground">Field Sales Persons</h2>
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-3 bg-card px-4 py-3">
+        <h2 id="field-sales" className="text-base font-semibold text-foreground">Field Sales&apos; Dashboard</h2>
+        {wholeTeam && <FilterSelect label="Field person" all="All field persons" names={names} value={person} onChange={setPicked} />}
+      </div>
       {error && (
         <p role="alert" className="bg-card px-4 py-3 text-sm text-destructive">Unable to load field sales numbers ({error}). Try refreshing the page.</p>
       )}
-      <TotalCards groups={groups} rows={total} loaded={Boolean(rows)} columns="@3xl:grid-cols-2" />
+      <TotalCards groups={groups} rows={total} loaded={Boolean(rows)} columns="@xl:grid-cols-2 @4xl:grid-cols-4" />
       {people.length > 0 && (
         <div className="bg-card p-4">
-          <div className="overflow-x-auto">
+          <ScCards rows={people}>
+            {(r) => (
+              <dl className="grid grid-cols-2 gap-2">
+                {groups.map((g) => (
+                  <div key={g.title}>
+                    <dt className="text-muted-foreground">{g.title}</dt>
+                    {g.cards.filter((c) => !c.part).map((c) => (
+                      <dd key={c.key} className={`tabular-nums ${Number(r[c.key]) > 0 ? TONES[g.tone].text : "text-muted-foreground"}`}>
+                        {c.money ? shortRupees(r[c.key]) : num(r[c.key])}
+                      </dd>
+                    ))}
+                  </div>
+                ))}
+              </dl>
+            )}
+          </ScCards>
+          <div className="hidden overflow-x-auto @2xl:block">
             <table className="w-full text-xs">
               <thead>
                 <tr>
-                  <th scope="col" rowSpan={2} className={`${th} text-left`}>Field person</th>
+                  <th scope="col" rowSpan={2} className={`${th} sticky left-0 bg-card text-left`}>Field person</th>
                   {groups.map((g) => <th key={g.title} scope="colgroup" colSpan={g.cards.length} className={`${groupTh} ${groupTint(g.tone)}`}>{g.title}</th>)}
                 </tr>
                 <tr>{columns.map((c) => <th key={c.key} scope="col" className={`${th} text-right ${c.edge} ${groupTint(c.tone)}`}>{c.short}</th>)}</tr>
@@ -317,10 +365,10 @@ export function FieldSalesSection({ rows, error, wholeTeam }) {
               <tbody>
                 {people.map((r) => (
                   <tr key={r.person} className="hover:bg-secondary/60">
-                    <th scope="row" className="whitespace-nowrap border-b px-3 py-2 text-left font-medium text-foreground">{r.person}</th>
+                    <th scope="row" className="sticky left-0 whitespace-nowrap border-b bg-card px-3 py-2 text-left font-medium text-foreground">{r.person}</th>
                     {columns.map((c) => (
-                      <td key={c.key} className={`whitespace-nowrap border-b px-3 py-2 text-right tabular-nums ${c.edge} ${Number(r[c.key]) > 0 ? TONES[c.tone].text : "text-muted-foreground"}`}>
-                        {c.money ? rupees(r[c.key]) : num(r[c.key])}
+                      <td key={c.key} className={`whitespace-nowrap border-b px-3 py-2 text-right tabular-nums ${c.edge} ${Number(r[c.key]) > 0 ? TONES[c.tone].text : "text-muted-foreground"}`} title={c.money ? rupees(r[c.key]) : undefined}>
+                        {c.money ? shortRupees(r[c.key]) : num(r[c.key])}
                       </td>
                     ))}
                   </tr>
@@ -520,13 +568,13 @@ function MonthlyCard({ rows, tableRows, loaded }) {
   )
 }
 
-// Narrow screens: one small card per SC instead of a wide table.
+// Narrow screens: one small card per SC or field person instead of a wide table.
 function ScCards({ rows, children }) {
   return (
     <ul className="mt-3 grid gap-2 text-xs @2xl:hidden">
       {rows.map((r) => (
-        <li key={r.sc || "none"} className="rounded-md border p-3">
-          <h3 className="mb-2 font-semibold text-foreground">{r.sc || "No SC assigned"}</h3>
+        <li key={r.person || r.sc || "none"} className="rounded-md border p-3">
+          <h3 className="mb-2 font-semibold text-foreground">{r.person || r.sc || "No SC assigned"}</h3>
           {children(r)}
         </li>
       ))}
