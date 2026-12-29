@@ -3,6 +3,7 @@
 --   p_from/p_to  IST dates for lost / received only; the follow-up cards are always "today", the pipeline is "now".
 -- pipeline_* = every open record of the Enquiry Tracker's Pending tab, quoted or not; value = items (without freight
 -- and tax) of the last make-quotation row's quotation number, or the value typed there when that number has no items.
+-- recent_* / older_* split the pipeline by the IST day the enquiry or lead was created: within the last 60 days or before.
 -- month_* = 1st of this month till today, prev_* = the same days of last month (31 Mar compares with 1-28 Feb).
 -- moved = the lead got its first "enquiry received = yes", which is what puts it in the Enquiry Tracker.
 -- For each follow-up card: *_pending = still to do now, *_done = was due when the day started (or was
@@ -25,6 +26,7 @@ RETURNS TABLE (
   lost_count bigint, lost_value numeric,
   received_count bigint, received_value numeric,
   pipeline_count bigint, pipeline_value numeric,
+  recent_count bigint, recent_value numeric, older_count bigint, older_value numeric,
   month_leads bigint, prev_leads bigint, month_moved bigint, prev_moved bigint,
   month_received_count bigint, prev_received_count bigint,
   month_received_value numeric, prev_received_value numeric)
@@ -125,7 +127,8 @@ enq_rows AS (
          (d.from_ts IS NULL OR s.decided_at >= d.from_ts) AND (d.to_ts IS NULL OR s.decided_at < d.to_ts) AS in_range,
          CASE WHEN s.decision <> 'yes' THEN NULL WHEN s.decided_at >= d.month_ts THEN 'month'
               WHEN s.decided_at >= d.prev_ts AND s.decided_at < d.prev_end THEN 'prev' END AS received_in,
-         NOT s.closed AS open, coalesce(q.total, s.quote_value) AS open_value
+         NOT s.closed AS open, coalesce(q.total, s.quote_value) AS open_value,
+         coalesce(e.created_at, l.created_at) >= d.day_start - interval '60 days' AS recent
     FROM stage_state s CROSS JOIN d
     LEFT JOIN lto_enquiries e ON e.id = s.rid
     LEFT JOIN lto_leads l ON l.id = s.rid
@@ -134,8 +137,9 @@ enq_rows AS (
                         WHERE NOT s.closed AND btrim(i.quotation_no) = s.quote_no AND i.is_freight IS NOT TRUE) q ON true
    WHERE e.id IS NOT NULL OR l.id IS NOT NULL
   UNION ALL
-  SELECT e.sales_coordinator_name, false, false, false, false, NULL, NULL, true, NULL, NULL, false, NULL, true, NULL
-    FROM lto_enquiries e WHERE NOT EXISTS (SELECT 1 FROM lto_enquiry_tracker t WHERE t.enquiry_id = e.id)
+  SELECT e.sales_coordinator_name, false, false, false, false, NULL, NULL, true, NULL, NULL, false, NULL, true, NULL,
+         e.created_at >= d.day_start - interval '60 days'
+    FROM lto_enquiries e CROSS JOIN d WHERE NOT EXISTS (SELECT 1 FROM lto_enquiry_tracker t WHERE t.enquiry_id = e.id)
 ),
 flags AS (
   SELECT sc, due_now = 'today' AS a, touched AND due_before = 'today' AND due_now IS DISTINCT FROM 'today' AS b,
@@ -143,14 +147,14 @@ flags AS (
          never_called AS f, touched AND NOT had_before AS g,
          false AS h, false AS i, false AS j, false AS k, false AS l, false AS m,
          false AS lost, false AS received, NULL::numeric AS val,
-         false AS open, NULL::numeric AS open_value, made_in, moved_in, NULL AS received_in
+         false AS open, NULL::numeric AS open_value, false AS recent, made_in, moved_in, NULL AS received_in
     FROM lead_rows
   UNION ALL
   SELECT sc, false, false, false, false, false, false,
          due_now = 'today', touched AND due_before = 'today' AND due_now IS DISTINCT FROM 'today',
          due_now = 'overdue', touched AND due_before = 'overdue' AND due_now IS DISTINCT FROM 'overdue',
          waiting AND NOT followed, quoted AND followed AND touched AND NOT followed_before,
-         decision = 'no' AND in_range, decision = 'yes' AND in_range, quote_value, open, open_value, NULL, NULL, received_in
+         decision = 'no' AND in_range, decision = 'yes' AND in_range, quote_value, open, open_value, recent, NULL, NULL, received_in
     FROM enq_rows
 )
 SELECT coalesce(upper(btrim(f.sc)), '') AS sc,
@@ -160,6 +164,8 @@ SELECT coalesce(upper(btrim(f.sc)), '') AS sc,
        count(*) FILTER (WHERE lost), coalesce(sum(val) FILTER (WHERE lost), 0),
        count(*) FILTER (WHERE received), coalesce(sum(val) FILTER (WHERE received), 0),
        count(*) FILTER (WHERE f.open), coalesce(sum(open_value) FILTER (WHERE f.open), 0),
+       count(*) FILTER (WHERE f.open AND recent), coalesce(sum(open_value) FILTER (WHERE f.open AND recent), 0),
+       count(*) FILTER (WHERE f.open AND recent IS NOT TRUE), coalesce(sum(open_value) FILTER (WHERE f.open AND recent IS NOT TRUE), 0),
        count(*) FILTER (WHERE made_in = 'month'), count(*) FILTER (WHERE made_in = 'prev'),
        count(*) FILTER (WHERE moved_in = 'month'), count(*) FILTER (WHERE moved_in = 'prev'),
        count(*) FILTER (WHERE received_in = 'month'), count(*) FILTER (WHERE received_in = 'prev'),

@@ -11,6 +11,7 @@ const TONES = {
   green: { text: "text-emerald-700", stroke: "stroke-emerald-500", soft: "bg-emerald-50", pill: "bg-emerald-100 text-emerald-800" },
   amber: { text: "text-warning-foreground", stroke: "stroke-warning", soft: "bg-warning/15", pill: "bg-warning/15 text-warning-foreground" },
   red: { text: "text-destructive", stroke: "stroke-destructive", soft: "bg-destructive/5", pill: "bg-destructive/10 text-destructive" },
+  blue: { text: "text-blue-700", soft: "bg-blue-50" },
   none: { text: "text-foreground", stroke: "stroke-primary", soft: "bg-card", pill: "bg-secondary text-muted-foreground" },
 }
 // Share of today's target that is done.
@@ -66,6 +67,21 @@ const ORDERS = [
       { key: "lost_value", label: "Lost orders value", short: "Value", money: true },
     ],
   },
+]
+// The cards split the pipeline by the day the enquiry or lead was created; the Team breakup table keeps its total.
+const pipelineCard = (title, note, tone, key) => ({
+  title,
+  tone,
+  note,
+  cards: [
+    { key: `${key}_count`, label: "Open now" },
+    { key: `${key}_value`, label: "Value without tax", money: true },
+  ],
+})
+const ORDER_CARDS = [
+  pipelineCard("Pipeline (hot)", "Last 60 days", "red", "recent"),
+  pipelineCard("Pipeline (cold)", "Over 60 days", "blue", "older"),
+  ...ORDERS.filter((g) => g.title !== "Pipeline"),
 ]
 
 // Orders by the day they were received. The dates match lto_dashboard_orders_till_date: the year stops at the end of
@@ -153,7 +169,7 @@ const monthRanges = () => {
 }
 const NO_ROWS = []
 // The wide tables: every group of columns starts with a line from its heading to the last row, and its headings
-// carry the colour of the group's card above.
+// carry the colour of the group's card above (Pipeline, which has two cards, has its own).
 const GROUP_EDGE = "border-l-2 border-l-muted-foreground/40"
 const groupTint = (tone) => (tone ? TONES[tone].soft : "bg-secondary")
 const groupColumns = (groups) => groups.flatMap((g) => g.cards.map((c, i) => ({ ...c, tone: g.tone, edge: i === 0 ? GROUP_EDGE : "" })))
@@ -222,7 +238,7 @@ function DashboardMetrics({ scRows, isUpdating, error, tillDateRows, tillDateErr
         ))}
       </div>
 
-      <TotalCards groups={ORDERS} rows={rows} loaded={loaded} columns="@4xl:grid-cols-3" />
+      <TotalCards groups={ORDER_CARDS} rows={rows} loaded={loaded} columns="@xl:grid-cols-2 @4xl:grid-cols-4" />
 
       <MonthlyCard rows={rows} tableRows={tableRows} loaded={loaded} />
 
@@ -244,19 +260,13 @@ function TotalCards({ groups, rows, loaded, columns }) {
             <h2 className="text-sm font-semibold text-foreground">{group.title}</h2>
             <span className="text-xs text-muted-foreground">{group.note}</span>
           </div>
-          <div className={`grid grid-cols-2 gap-3 ${group.cards.length > 2 ? "@xl:grid-cols-3" : ""}`}>
+          <div className={`grid items-end gap-3 ${group.cards.length > 2 ? "grid-cols-2 @xl:grid-cols-3" : "grid-cols-[2fr_3fr]"}`}>
             {group.cards.map((o) => {
               const value = sum(rows, o.key)
               return (
                 <div key={o.key}>
                   <p className="text-xs text-muted-foreground">{o.label}</p>
-                  {loaded ? (
-                    <p className={`mt-0.5 text-xl font-semibold leading-7 tabular-nums @4xl:text-base @4xl:leading-7 @6xl:text-xl ${value > 0 ? TONES[group.tone].text : "text-foreground"}`}>
-                      <CountUp value={value} format={o.money ? rupees : num} />
-                    </p>
-                  ) : (
-                    <Skeleton />
-                  )}
+                  <CardNumber value={value} money={o.money} tone={group.tone} loaded={loaded} />
                 </div>
               )
             })}
@@ -265,6 +275,15 @@ function TotalCards({ groups, rows, loaded, columns }) {
         </section>
       ))}
     </div>
+  )
+}
+
+function CardNumber({ value, money, tone, loaded }) {
+  if (!loaded) return <Skeleton />
+  return (
+    <p className={`mt-0.5 text-xl font-semibold leading-7 tabular-nums @4xl:text-base @4xl:leading-7 @6xl:text-xl ${value > 0 ? TONES[tone].text : "text-foreground"}`}>
+      <CountUp value={value} format={money ? rupees : num} />
+    </p>
   )
 }
 
@@ -317,13 +336,26 @@ export function FieldSalesSection({ rows, error, wholeTeam }) {
 }
 
 const COUNT_UP_MS = 1500
-// Counts from 0 to the value when it first appears, and from the number on screen when it changes later.
+// Counts from 0 to the value while the element with the ref is on screen, and from the number shown when the value
+// changes later. Leaving the screen before the end starts it over: Field Sales is on screen for a moment until the
+// tables above it are drawn.
 function useCountUp(value) {
   const [shown, setShown] = useState(0)
+  const [seen, setSeen] = useState(false)
   const current = useRef(0)
+  const ref = useRef(null)
   useEffect(() => {
+    const observer = new IntersectionObserver((entries) => setSeen(entries.at(-1).isIntersecting))
+    observer.observe(ref.current)
+    return () => observer.disconnect()
+  }, [])
+  useEffect(() => {
+    if (current.current === value) return
+    if (!seen) {
+      current.current = 0
+      return
+    }
     const from = current.current
-    if (from === value) return
     const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : COUNT_UP_MS
     const start = performance.now()
     let frame
@@ -336,15 +368,15 @@ function useCountUp(value) {
     }
     frame = requestAnimationFrame(step)
     return () => cancelAnimationFrame(frame)
-  }, [value])
-  return shown
+  }, [seen, value])
+  return [ref, shown]
 }
 
 // The final number holds the width (nothing beside it moves) and is what screen readers get.
 function CountUp({ value, format }) {
-  const shown = useCountUp(value)
+  const [ref, shown] = useCountUp(value)
   return (
-    <span className="relative inline-block">
+    <span ref={ref} className="relative inline-block">
       <span className="opacity-0">{format(value)}</span>
       <span aria-hidden="true" className="absolute inset-y-0 left-0 select-none whitespace-nowrap">{format(shown)}</span>
     </span>
@@ -359,13 +391,14 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS
 // done / target for today, where target = done + still pending.
 function TargetRing({ label, loaded, done, pending }) {
   const target = done + pending
+  const [ref, count] = useCountUp(loaded ? done : 0)
   // capped: after an SC switch the count comes down from the other SC's number
-  const shown = Math.min(useCountUp(loaded ? done : 0), target)
+  const shown = Math.min(count, target)
   const share = target > 0 ? shown / target : 0
   const tone = TONES[loaded ? progressTone(done, target) : "none"]
   return (
     <div className="flex flex-col items-center gap-1 text-center">
-      <div className="relative h-20 w-20 @2xl:h-24 @2xl:w-24">
+      <div ref={ref} className="relative h-20 w-20 @2xl:h-24 @2xl:w-24">
         <svg viewBox="0 0 80 80" className="h-full w-full -rotate-90" aria-hidden="true">
           <circle cx="40" cy="40" r={RADIUS} fill="none" strokeWidth="6" className="stroke-secondary" />
           <circle
