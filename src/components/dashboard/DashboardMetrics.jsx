@@ -23,10 +23,11 @@ const progressTone = (done, target) => {
   return share >= 0.8 ? "green" : share >= 0.4 ? "amber" : "red"
 }
 
-// `due` = the date filter of the Call Tracker's Pending tab that lists the pending leads of the card.
+// `due` = the date filter that lists the pending rows of the card, on the Pending tab of its group's `page`.
 const FOLLOW_UPS = [
   {
     title: "Leads",
+    page: "call-tracker",
     cards: [
       { key: "lead_today", label: "Today's follow-ups", short: "Today", due: "today" },
       { key: "lead_overdue", label: "Overdue follow-ups", short: "Overdue", due: "overdue" },
@@ -35,10 +36,11 @@ const FOLLOW_UPS = [
   },
   {
     title: "Enquiries",
+    page: "enquiry-tracker",
     cards: [
-      { key: "enq_today", label: "Today's follow-ups", short: "Today" },
-      { key: "enq_overdue", label: "Overdue follow-ups", short: "Overdue" },
-      { key: "enq_new", label: "Not called ever", short: "Not called" },
+      { key: "enq_today", label: "Today's follow-ups", short: "Today", due: "today" },
+      { key: "enq_overdue", label: "Overdue follow-ups", short: "Overdue", due: "overdue" },
+      { key: "enq_new", label: "Not called ever", short: "Not called", due: "first-call-pending" },
     ],
   },
 ]
@@ -171,18 +173,18 @@ const monthRanges = () => {
   return { month: label(new Date(y, m - 1, day)), prev: label(new Date(y, m - 2, Math.min(day, prevLast))) }
 }
 const NO_ROWS = []
-// The Call Tracker page with the leads behind a card's pending number; no names = every SC.
-const leadsLink = (card, names) => card.due && `/call-tracker?${new URLSearchParams([["due", card.due], ...names.map((name) => ["sc", name])])}`
+// The page with the rows behind a card's pending number; no names = every SC.
+const rowsLink = (page, card, names) => `/${page}?${new URLSearchParams([["due", card.due], ...names.map((name) => ["sc", name])])}`
 // The wide tables: every group of columns starts with a line from its heading to the last row, and its headings
 // carry the colour of the group's card above (Pipeline, which has two cards, has its own).
 const GROUP_EDGE = "border-l-2 border-l-muted-foreground/40"
 const groupTint = (tone) => (tone ? TONES[tone].soft : "bg-secondary")
-const groupColumns = (groups) => groups.flatMap((g) => g.cards.map((c, i) => ({ ...c, tone: g.tone, edge: i === 0 ? GROUP_EDGE : "" })))
+const groupColumns = (groups) => groups.flatMap((g) => g.cards.map((c, i) => ({ ...c, tone: g.tone, page: g.page, edge: i === 0 ? GROUP_EDGE : "" })))
 const sum = (rows, key) => rows.reduce((total, row) => total + Number(row[key] || 0), 0)
 
 function DashboardMetrics({ scRows, isUpdating, error, tillDateRows, tillDateError, toolbar, wholeTeam, scFilter = "all", children }) {
   const { canAccess = () => false } = useContext(AuthContext) || {}
-  const linkFor = canAccess("call-tracker") ? leadsLink : () => undefined
+  const linkFor = (page, card, names) => (canAccess(page) ? rowsLink(page, card, names) : undefined)
   const loaded = Boolean(scRows)
   const [rows, tillDate] = useMemo(
     () => [scRows, tillDateRows].map((all) => (all || []).filter((r) => !wholeTeam || scFilter === "all" || r.sc === scFilter)),
@@ -240,7 +242,7 @@ function DashboardMetrics({ scRows, isUpdating, error, tillDateRows, tillDateErr
                   loaded={loaded}
                   done={sum(rows, `${c.key}_done`)}
                   pending={sum(rows, `${c.key}_pending`)}
-                  to={linkFor(c, linkNames)}
+                  to={linkFor(group.page, c, linkNames)}
                 />
               ))}
             </div>
@@ -456,7 +458,7 @@ function TargetRing({ label, loaded, done, pending, to }) {
   const shown = Math.min(count, target)
   const share = target > 0 ? shown / target : 0
   const tone = TONES[loaded ? progressTone(done, target) : "none"]
-  const [Box, link] = to && loaded && pending > 0 ? [Link, { to, title: "Show the pending leads" }] : ["div", {}]
+  const [Box, link] = to && loaded && pending > 0 ? [Link, { to, title: "Show the pending follow-ups" }] : ["div", {}]
   return (
     <Box {...link} className={`flex flex-col items-center gap-1 rounded-md text-center ${link.to ? `group ${LINK}` : ""}`}>
       <div ref={ref} className="relative h-20 w-20 @2xl:h-24 @2xl:w-24">
@@ -595,14 +597,14 @@ function ScCards({ rows, children }) {
   )
 }
 
-function DonePill({ row, card, linkFor }) {
+function DonePill({ row, card, page, linkFor }) {
   const done = Number(row[`${card.key}_done`])
   const pending = Number(row[`${card.key}_pending`])
   const pill = `rounded-full px-1.5 py-0.5 tabular-nums ${TONES[progressTone(done, done + pending)].pill}`
-  const to = pending > 0 && row.sc && linkFor(card, [row.sc])
+  const to = pending > 0 && row.sc && linkFor(page, card, [row.sc])
   if (!to) return <span className={pill}>{done}/{done + pending}</span>
   return (
-    <Link to={to} title={`Show the ${num(pending)} pending leads of ${row.sc}`} className={`${pill} underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40`}>
+    <Link to={to} title={`Show the ${num(pending)} pending follow-ups of ${row.sc}`} className={`${pill} underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40`}>
       {done}/{done + pending}
     </Link>
   )
@@ -630,7 +632,7 @@ function TeamTable({ rows, linkFor }) {
                 {FOLLOW_UPS.map((g) => (
                   <tr key={g.title}>
                     <th scope="row" className="py-1 text-left font-normal text-muted-foreground">{g.title}</th>
-                    {g.cards.map((c) => <td key={c.key}><DonePill row={r} card={c} linkFor={linkFor} /></td>)}
+                    {g.cards.map((c) => <td key={c.key}><DonePill row={r} card={c} page={g.page} linkFor={linkFor} /></td>)}
                   </tr>
                 ))}
               </tbody>
@@ -665,7 +667,7 @@ function TeamTable({ rows, linkFor }) {
             {rows.map((r) => (
               <tr key={r.sc || "none"} className="hover:bg-secondary/60">
                 <th scope="row" className="whitespace-nowrap border-b px-3 py-2 text-left font-medium text-foreground">{r.sc || "No SC assigned"}</th>
-                {cards.map((c) => <td key={c.key} className={`${td} ${c.edge}`}><DonePill row={r} card={c} linkFor={linkFor} /></td>)}
+                {cards.map((c) => <td key={c.key} className={`${td} ${c.edge}`}><DonePill row={r} card={c} page={c.page} linkFor={linkFor} /></td>)}
                 {orders.map((o) => (
                   <td key={o.key} className={`${td} ${o.edge} ${Number(r[o.key]) > 0 ? TONES[o.tone].text : "text-muted-foreground"}`} title={o.money ? rupees(r[o.key]) : undefined}>{o.money ? shortRupees(r[o.key]) : num(r[o.key])}</td>
                 ))}

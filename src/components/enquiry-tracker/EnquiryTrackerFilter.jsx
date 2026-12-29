@@ -11,12 +11,13 @@ const VALUE_OPTIONS = [
   { value: "lt100000", label: "Value less than 1,00,000" },
 ];
 
-const EMPTY_DRAFT = { callingDays: [], value: "", stage: [], item: [], copy: "" };
+const EMPTY_DRAFT = { value: "", stage: [], item: [], copy: "" };
 
 const EnquiryTrackerFilter = ({
   activeTab, setActiveTab,
   searchTerm, setSearchTerm,
   callingDaysFilter, setCallingDaysFilter,
+  scNames = [], scNameFilter = [], setScNameFilter = () => {},
   valueFilter, setValueFilter,
   currentStageFilter, setCurrentStageFilter,
   itemFilter = [], setItemFilter = () => {}, itemOptions = [],
@@ -40,11 +41,10 @@ const EnquiryTrackerFilter = ({
   const [draft, setDraft] = useState(EMPTY_DRAFT);
 
   const openFilters = () => {
-    setDraft({ callingDays: callingDaysFilter, value: valueFilter, stage: currentStageFilter, item: itemFilter, copy: quotationCopyFilter });
+    setDraft({ value: valueFilter, stage: currentStageFilter, item: itemFilter, copy: quotationCopyFilter });
     setFilterOpen(true);
   };
   const applyDraft = () => {
-    setCallingDaysFilter(draft.callingDays);
     setValueFilter(draft.value);
     setCurrentStageFilter(draft.stage);
     setItemFilter(draft.item);
@@ -65,14 +65,18 @@ const EnquiryTrackerFilter = ({
 
   const callingDaysOptions = activeTab === "history"
     ? [
-      { value: "today", label: "Today's Calls", count: filterCounts?.today || 0 },
-      { value: "older", label: "Older Calls", count: filterCounts?.older || 0 }
+      { value: "today", label: "Today's Calls" },
+      { value: "older", label: "Older Calls" }
     ]
     : [
-      { value: "today", label: "Today", count: filterCounts?.today || 0 },
-      { value: "overdue", label: "Overdue", count: filterCounts?.overdue || 0 },
-      { value: "upcoming", label: "Upcoming", count: filterCounts?.upcoming || 0 }
+      { value: "today", label: "Today", count: filterCounts?.today },
+      { value: "overdue", label: "Overdue", count: filterCounts?.overdue },
+      { value: "first-call-pending", label: "Not Called Ever", count: filterCounts?.["first-call-pending"] },
+      { value: "upcoming", label: "Upcoming", count: filterCounts?.upcoming }
     ];
+  // A date the other tab has and this one does not (Overdue on History) filters nothing here, so it is not shown.
+  const shownDates = callingDaysFilter.filter((v) => callingDaysOptions.some((o) => o.value === v));
+  const scOptions = scNames.map((name) => ({ value: name, label: name }));
 
   // A fixed, complete list (passed in) so a stage that only
   // exists on not-yet-loaded rows is still selectable -- falls
@@ -88,18 +92,19 @@ const EnquiryTrackerFilter = ({
 
   // The quotation-copy filter only applies on the Pending tab.
   const copyActive = activeTab === "pending" && quotationCopyFilter === "blank";
-  const activeFilterCount = callingDaysFilter.length + (valueFilter ? 1 : 0) + currentStageFilter.length + itemFilter.length + (copyActive ? 1 : 0);
+  const activeFilterCount = (valueFilter ? 1 : 0) + currentStageFilter.length + itemFilter.length + (copyActive ? 1 : 0);
 
   const chips = [
     ...(searchTerm ? [{ key: "search", label: `Search: ${searchTerm}`, onRemove: () => setSearchTerm("") }] : []),
-    ...chipsForValues("Calling days", callingDaysFilter, callingDaysOptions, setCallingDaysFilter),
+    ...chipsForValues("Date", shownDates, callingDaysOptions, setCallingDaysFilter),
+    ...chipsForValues("SC", scNameFilter, scOptions, setScNameFilter),
     ...(valueFilter ? [{ key: "value", label: valueLabel || valueFilter, onRemove: () => setValueFilter("") }] : []),
     ...chipsForValues("Stage", currentStageFilter, stageOptions, setCurrentStageFilter),
     ...chipsForValues("Item", itemFilter, itemDropdownOptions, setItemFilter),
     ...(copyActive ? [{ key: "copy", label: "Quotation copy: Blank", onRemove: () => setQuotationCopyFilter("") }] : []),
   ];
 
-  const clearAll = () => { setCallingDaysFilter([]); setValueFilter(""); setCurrentStageFilter([]); setItemFilter([]); setQuotationCopyFilter(""); setSearchTerm(""); };
+  const clearAll = () => { setCallingDaysFilter([]); setScNameFilter([]); setValueFilter(""); setCurrentStageFilter([]); setItemFilter([]); setQuotationCopyFilter(""); setSearchTerm(""); };
 
   return (
     <div className="mb-3 flex w-full shrink-0 flex-col gap-2">
@@ -117,8 +122,18 @@ const EnquiryTrackerFilter = ({
           value={searchTerm}
           onChange={setSearchTerm}
           placeholder="Search enquiry trackers"
-          className="max-w-[420px]"
+          className="min-w-[200px] max-w-[420px]"
         />
+
+        <div className="z-[130] min-w-[150px] flex-1 sm:max-w-[200px]">
+          <SearchableDropdown isMulti options={callingDaysOptions} value={shownDates} onChange={setCallingDaysFilter} placeholder="All Dates" className="dropdown-container" />
+        </div>
+
+        {scNames.length > 0 && (
+          <div className="z-[125] min-w-[150px] flex-1 sm:max-w-[200px]">
+            <SearchableDropdown isMulti options={scOptions} value={scNameFilter} onChange={setScNameFilter} placeholder="All SCs" className="dropdown-container" />
+          </div>
+        )}
 
         {activeTab === "pending" && onAssignNew && (
           <button
@@ -144,7 +159,7 @@ const EnquiryTrackerFilter = ({
           )}
         </button>
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           {activeTab === "pending" ? (
             <ColumnSelector
               idPrefix="column-pending"
@@ -279,10 +294,6 @@ const EnquiryTrackerFilter = ({
                 {moreOpen && (
                   <>
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-muted-foreground">Calling Days</label>
-                      <SearchableDropdown isMulti options={callingDaysOptions} value={draft.callingDays} onChange={(v) => setDraft((d) => ({ ...d, callingDays: v }))} placeholder="Calling Days" className="dropdown-container" />
-                    </div>
-                    <div>
                       <label htmlFor="enquiry-filter-value" className="mb-1 block text-xs font-medium text-muted-foreground">Value</label>
                       <select
                         id="enquiry-filter-value"
@@ -301,7 +312,7 @@ const EnquiryTrackerFilter = ({
             <div className="flex items-center justify-between border-t px-5 py-3">
               <button
                 type="button"
-                onClick={() => { setDraft(EMPTY_DRAFT); setCallingDaysFilter([]); setValueFilter(""); setCurrentStageFilter([]); setItemFilter([]); setQuotationCopyFilter(""); setFilterOpen(false); }}
+                onClick={() => { setDraft(EMPTY_DRAFT); setValueFilter(""); setCurrentStageFilter([]); setItemFilter([]); setQuotationCopyFilter(""); setFilterOpen(false); }}
                 className="text-sm font-medium text-primary hover:underline"
               >
                 Clear All

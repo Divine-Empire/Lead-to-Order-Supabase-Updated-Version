@@ -33,11 +33,13 @@ const CallTrackerFilter = ({
     { value: "lost", label: "Lost", count: pendingFollowUps.filter(f => f.enquiryStatus === "not-interested").length }
   ];
 
+  // A date the other tab has and this one does not (Overdue on History) filters nothing here, so it is not shown.
+  const shownDates = dateFilter.filter((v) => dateOptions.some((o) => o.value === v));
   const scOptions = scNames.map((name) => ({ value: name, label: name }));
 
   const chips = [
     ...(searchTerm ? [{ key: "search", label: `Search: ${searchTerm}`, onRemove: () => setSearchTerm("") }] : []),
-    ...chipsForValues("Date", dateFilter, dateOptions, setDateFilter),
+    ...chipsForValues("Date", shownDates, dateOptions, setDateFilter),
     ...chipsForValues("SC", scNameFilter, scOptions, setScNameFilter),
     ...(activeTab === "history" ? chipsForValues("Type", filterType, typeOptions, setFilterType) : []),
   ];
@@ -71,7 +73,7 @@ const CallTrackerFilter = ({
         <div className="z-[130] min-w-[150px] flex-1 sm:max-w-[220px]">
           <SearchableDropdown
             isMulti={true}
-            value={dateFilter}
+            value={shownDates}
             onChange={(val) => setDateFilter(val)}
             options={dateOptions}
             placeholder="All Dates"

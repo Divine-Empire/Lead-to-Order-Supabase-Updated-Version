@@ -107,10 +107,10 @@ stage_state AS (
          bool_or(current_stage = 'make-quotation') AS quoted,
          bool_or(current_stage IN ('order-expected', 'order-status')) AS followed,
          coalesce(bool_or(current_stage IN ('order-expected', 'order-status')) FILTER (WHERE NOT is_today), false) AS followed_before,
-         max(CASE WHEN current_stage <> 'order-expected' OR next_call_date > d.today THEN NULL
-                  WHEN next_call_date = d.today THEN 'today' ELSE 'overdue' END) FILTER (WHERE rn = 1) AS due_now,
-         max(CASE WHEN current_stage <> 'order-expected' OR next_call_date > d.today THEN NULL
-                  WHEN next_call_date = d.today THEN 'today' ELSE 'overdue' END) FILTER (WHERE rn_day = 1 AND NOT is_today) AS due_before,
+         max(current_stage) FILTER (WHERE rn_day = 1 AND NOT is_today) AS stage_before,
+         -- the last date anyone entered: a new quotation after a follow-up has none, and that record must stay on a card
+         (array_agg(next_call_date ORDER BY rn) FILTER (WHERE next_call_date IS NOT NULL))[1] AS date_now,
+         (array_agg(next_call_date ORDER BY rn) FILTER (WHERE next_call_date IS NOT NULL AND NOT is_today))[1] AS date_before,
          (array_agg(decision ORDER BY rn) FILTER (WHERE decision IS NOT NULL))[1] AS decision,
          (array_agg(created_at ORDER BY rn) FILTER (WHERE decision IS NOT NULL))[1] AS decided_at,
          (array_agg(val ORDER BY rn) FILTER (WHERE current_stage = 'make-quotation'))[1] AS quote_value,
@@ -122,8 +122,11 @@ enq_rows AS (
          -- an enquiry (not a lead) counts as "not called" even before its first tracker entry
          s.touched, s.quoted OR (e.id IS NOT NULL AND NOT s.had_before) AS quoted, s.followed, s.followed_before, s.decision, s.quote_value,
          s.stage_now = 'make-quotation' AND NOT s.closed AS waiting,
-         CASE WHEN NOT s.closed THEN s.due_now END AS due_now,
-         CASE WHEN NOT s.closed_before THEN s.due_before END AS due_before,
+         -- same rule as follow_up_due of enquiry_pending_view (82): change both together
+         CASE WHEN s.closed OR (NOT s.followed AND s.stage_now = 'make-quotation') OR s.date_now > d.today THEN NULL
+              WHEN s.date_now = d.today THEN 'today' ELSE 'overdue' END AS due_now,
+         CASE WHEN s.closed_before OR NOT s.had_before OR (NOT s.followed_before AND s.stage_before = 'make-quotation') OR s.date_before > d.today THEN NULL
+              WHEN s.date_before = d.today THEN 'today' ELSE 'overdue' END AS due_before,
          (d.from_ts IS NULL OR s.decided_at >= d.from_ts) AND (d.to_ts IS NULL OR s.decided_at < d.to_ts) AS in_range,
          CASE WHEN s.decision <> 'yes' THEN NULL WHEN s.decided_at >= d.month_ts THEN 'month'
               WHEN s.decided_at >= d.prev_ts AND s.decided_at < d.prev_end THEN 'prev' END AS received_in,
@@ -140,6 +143,14 @@ enq_rows AS (
   SELECT e.sales_coordinator_name, false, false, false, false, NULL, NULL, true, NULL, NULL, false, NULL, true, NULL,
          e.created_at >= d.day_start - interval '60 days'
     FROM lto_enquiries e CROSS JOIN d WHERE NOT EXISTS (SELECT 1 FROM lto_enquiry_tracker t WHERE t.enquiry_id = e.id)
+  UNION ALL
+  -- a lead that moved to the Enquiry Tracker and has no entry there yet
+  SELECT c.sc_name, false, false, false, false, NULL, NULL, true, NULL, NULL, false, NULL, true, NULL,
+         l.created_at >= d.day_start - interval '60 days'
+    FROM lto_leads l CROSS JOIN d
+    CROSS JOIN LATERAL (SELECT c.sc_name FROM lto_call_tracker_for_leads c
+                         WHERE c.lead_id = l.id AND c.planned_at IS NOT NULL ORDER BY c.created_at DESC LIMIT 1) c
+   WHERE NOT EXISTS (SELECT 1 FROM lto_enquiry_tracker_for_leads t WHERE t.lead_id = l.id)
 ),
 flags AS (
   SELECT sc, due_now = 'today' AS a, touched AND due_before = 'today' AND due_now IS DISTINCT FROM 'today' AS b,

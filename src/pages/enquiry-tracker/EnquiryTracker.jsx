@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect, useContext, useMemo, useId } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { useState, useEffect, useContext, useId } from "react";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import {
   PlusIcon,
   SearchIcon,
@@ -17,7 +17,7 @@ import supabase from "../../utils/supabase";
 import { isUrlReachable, regenerateQuotationPdf } from "../../utils/regenerateQuotationPdf";
 import { syncClientOnOrderConversion } from "../../utils/orderConversionClientSync";
 import { recomputeAlreadyInTrackerForRename } from "../../utils/clientMasterTrackerSync";
-import { tokenizeLoose, buildPgLooseToken, looseIncludes } from "../../utils/looseSearch";
+import { tokenizeLoose, looseIncludes } from "../../utils/looseSearch";
 import DataTable from "../../components/DataTable";
 import ModalForm from "../../components/ModalForm";
 import AssignFieldPersonModal from "../../components/AssignFieldPersonModal";
@@ -25,7 +25,7 @@ import useDialogBehavior from "../../components/useDialogBehavior";
 import EnquiryTrackerFilter from "../../components/enquiry-tracker/EnquiryTrackerFilter";
 import MakeQuotationForm from "../../components/enquiry-tracker/MakeQuotationFrom";
 import { compressImageFile, validateFileSize } from "../../utils/imageCompression";
-import { usePendingEnquiries, useHistoryEnquiries, useItemNameOptions, fetchEnquiryExportRows, CURRENT_STAGE_OPTIONS } from "./queries";
+import { usePendingEnquiries, useHistoryEnquiries, usePendingDueCounts, useItemNameOptions, useScNameOptions, fetchEnquiryExportRows, CURRENT_STAGE_OPTIONS } from "./queries";
 import { downloadCsv } from "./exportCsv";
 import SearchableDropdown from "../../components/SearchableDropdown";
 import { toPersonList, formatPersons, toDbPersons, samePersons } from "../../utils/assignToPerson";
@@ -34,23 +34,25 @@ import { fetchAllRows as fetchAllRowsPaged } from "../../utils/fetchAllRows";
 import { fetchMasterByName, masterNameTaken, masterChangesFromEdit, applyMasterChanges, describeMasterChanges } from "../../utils/clientMasterEdit";
 import { usePersistedFilter } from "./filterPersistence";
 
+// Pending tab: the default columns first, then those hidden by default. Columns that no open record can fill
+// (order, acceptance, lost reason, ...) are only in the History tab below.
 const columnsConfig = [
   { key: "timestamp", label: "Timestamp" },
   { key: "leadId", label: "Lead No." },
-  { key: "leadSource", label: "Enquiry Source" },
-  { key: "companyName", label: "Company Name" },
-  { key: "phoneNumber", label: "Phone Number" },
-  { key: "salespersonName", label: "Person Name" },
+  { key: "assignedTo", label: "SC" },
   { key: "nextCallDate", label: "Next Follow-Up Date" },
-  { key: "lastFollowUpDate", label: "Last Follow-Up Date" },
-  // Billing Address, collected when the lead/enquiry was created (prefilled
-  // from lto_client_master.billing_address at that time) --- see
-  // attachBillingAddress in queries.js.
-  { key: "billingAddress", label: "Address" },
+  { key: "companyName", label: "Company Name" },
+  { key: "salespersonName", label: "Person Name" },
+  { key: "phoneNumber", label: "Phone Number" },
+  { key: "leadSource", label: "Enquiry Source" },
   { key: "currentStage", label: "Current Stage" },
+  { key: "lastFollowUpDate", label: "Last Follow-Up Date" },
+  { key: "customerFeedback", label: "Customer Feedback" },
+  { key: "valueWithoutTax", label: "Quotation Value Without Tax" },
+  { key: "quotationUpload", label: "Quotation Copy" },
+  { key: "billingAddress", label: "Address" },
   { key: "callingDate", label: "Calling Date" },
   { key: "itemQty", label: "Item-Details" },
-  { key: "totalQty", label: "Total Qty" },
   { key: "shippingAddress", label: "Shipping Address" },
   { key: "enquiryReceiverName", label: "Enquiry Receiver Name" },
   { key: "enquiryAssignToProject", label: "Enquiry Assign to Person" },
@@ -61,170 +63,40 @@ const columnsConfig = [
   { key: "salesType", label: "Sales Type" },
   { key: "enquiryApproach", label: "Enquiry Approach" },
   { key: "enquiryStatus", label: "Enquiry Status" },
-  { key: "customerFeedback", label: "Customer Feedback" },
   { key: "sendQuotationNo", label: "Send Quotation No." },
   { key: "quotationSharedBy", label: "Quotation Shared By" },
   { key: "quotationNumber", label: "Quotation Number" },
-  { key: "valueWithoutTax", label: "Quotation Value Without Tax" },
   { key: "valueWithTax", label: "Quotation Value With Tax" },
-  { key: "quotationUpload", label: "Quotation Copy" },
   { key: "quotationRemarks", label: "Quotation Remarks" },
-  { key: "validatorName", label: "Quotation Validator Name" },
-  { key: "sendStatus", label: "Quotation Send Status" },
-  { key: "validationRemark", label: "Quotation Validation Remark" },
+  { key: "nextCallTime", label: "Next Follow Uptime" },
   { key: "faqVideo", label: "Send FAQ Video" },
   { key: "productVideo", label: "Send Product Video" },
   { key: "offerVideo", label: "Send Offer Video" },
   { key: "productCatalog", label: "Send Product Catalog" },
   { key: "productImage", label: "Send Product Image" },
-  { key: "nextCallTime", label: "Next Follow Uptime" },
+  { key: "conveyedForRegistration", label: "Conveyed For Registration Form" },
+];
+// Visible by default: every column up to and including `last`.
+const visibleUpTo = (config, last) => {
+  const end = config.findIndex((c) => c.key === last);
+  return Object.fromEntries(config.map((c, i) => [c.key, i <= end]));
+};
+
+const HISTORY_FIRST = ["timestamp", "leadId", "assignedTo", "companyName", "currentStage", "callingDate", "quotationNumber", "valueWithTax", "valueWithoutTax", "quotationUpload"];
+const historyColumnsConfig = [
+  ...HISTORY_FIRST.map((key) => columnsConfig.find((c) => c.key === key)),
+  { key: "acceptanceVia", label: "Acceptance Via" },
+  { key: "acceptanceFile", label: "Acceptance File" },
   { key: "orderStatus", label: "Order Received Status" },
   { key: "reasonStatus", label: "If No Reason Status" },
   { key: "reasonRemark", label: "If No Reason Remark" },
   { key: "transportMode", label: "Transport Mode" },
-  { key: "orderLocation", label: "Order Location" },
-  { key: "conveyedForRegistration", label: "Conveyed For Registration Form" },
   { key: "orderNo", label: "Order No" },
   { key: "destination", label: "Destination" },
   { key: "poNumber", label: "PO Number" },
-  { key: "acceptanceVia", label: "Acceptance Via" },
-  { key: "acceptanceFile", label: "Acceptance File" },
+  // these two are filled for open records only
+  ...columnsConfig.filter((c) => ![...HISTORY_FIRST, "billingAddress", "lastFollowUpDate"].includes(c.key)),
 ];
-
-// Pending tab default: exactly [timestamp, lead number, enquiry source,
-// company name, phone number, quotation value without tax, quotation copy,
-// next follow-up date, customer feedback, current stage] visible; every
-// other column (including salespersonName/nextCallTime, on by default
-// before) starts hidden -- still toggleable per-user via the column
-// dropdown, this only changes what a first-time/reset view shows.
-const defaultVisibility = {
-  timestamp: true,
-  leadId: true,
-  leadSource: true,
-  companyName: true,
-  phoneNumber: true,
-  salespersonName: false,
-  customerFeedback: true,
-  nextCallDate: true,
-  lastFollowUpDate: true,
-  billingAddress: true,
-  nextCallTime: false,
-  currentStage: true,
-  callingDate: false,
-  itemQty: false,
-  totalQty: false,
-  shippingAddress: false,
-  enquiryReceiverName: false,
-  enquiryAssignToProject: false,
-  gstNumber: false,
-  enquiryDate: false,
-  enquiryState: false,
-  projectName: false,
-  salesType: false,
-  enquiryApproach: false,
-  enquiryStatus: false,
-  sendQuotationNo: false,
-  quotationSharedBy: false,
-  quotationNumber: false,
-  valueWithoutTax: true,
-  valueWithTax: false,
-  quotationUpload: true,
-  quotationRemarks: false,
-  validatorName: false,
-  sendStatus: false,
-  validationRemark: false,
-  faqVideo: false,
-  productVideo: false,
-  offerVideo: false,
-  productCatalog: false,
-  productImage: false,
-  orderStatus: false,
-  reasonStatus: false,
-  reasonRemark: false,
-  transportMode: false,
-  orderLocation: false,
-  conveyedForRegistration: false,
-  orderNo: false,
-  destination: false,
-  poNumber: false,
-  acceptanceVia: false,
-  acceptanceFile: false,
-};
-
-const historyColumnsConfig = [
-  { key: "timestamp", label: "Timestamp" },
-  { key: "leadId", label: "Lead No." },
-  { key: "companyName", label: "Company Name" },
-  { key: "currentStage", label: "Current Stage" },
-  { key: "callingDate", label: "Calling Date" },
-  { key: "quotationNumber", label: "Quotation Number" },
-  { key: "valueWithTax", label: "Quotation Value With Tax" },
-  { key: "valueWithoutTax", label: "Quotation Value Without Tax" },
-  { key: "quotationUpload", label: "Quotation Copy" },
-  { key: "acceptanceVia", label: "Acceptance Via" },
-  { key: "acceptanceFile", label: "Acceptance File" },
-  ...columnsConfig.filter(opt => ![
-    "timestamp", "leadId", "companyName", "currentStage", "callingDate", 
-    "quotationNumber", "valueWithTax", "valueWithoutTax", "quotationUpload",
-    "acceptanceVia", "acceptanceFile"
-  ].includes(opt.key))
-];
-
-const historyDefaultVisibility = {
-  ...Object.keys(defaultVisibility).reduce((acc, key) => { acc[key] = false; return acc; }, {}),
-  timestamp: true,
-  leadId: true,
-  companyName: true,
-  currentStage: true,
-  callingDate: true,
-  quotationNumber: true,
-  valueWithTax: true,
-  valueWithoutTax: true,
-  quotationUpload: true,
-  acceptanceVia: true,
-  acceptanceFile: true,
-};
-
-const TRACKER_CHUNK_SIZE = 500;
-
-async function executePromisesInBatches(promiseFns, batchSize = 5) {
-  const results = [];
-  for (let i = 0; i < promiseFns.length; i += batchSize) {
-    const batch = promiseFns.slice(i, i + batchSize).map(fn => fn());
-    const batchResults = await Promise.all(batch);
-    results.push(...batchResults);
-  }
-  return results;
-}
-
-async function fetchAllRows(baseQueryFn) {
-  // First get exact count
-  const countQuery = baseQueryFn(true);
-  const { count, error: countError } = await countQuery;
-  
-  if (countError || count === null || count === 0) {
-    return [];
-  }
-
-  const promises = [];
-  for (let from = 0; from < count; from += TRACKER_CHUNK_SIZE) {
-    promises.push(() => baseQueryFn(false).range(from, from + TRACKER_CHUNK_SIZE - 1));
-  }
-
-  const results = await executePromisesInBatches(promises, 5);
-  let allData = [];
-  for (const { data, error } of results) {
-    if (error) {
-      console.error("Error in fetchAllRows:", error.message);
-      continue;
-    }
-    if (data) {
-      allData = [...allData, ...data];
-    }
-  }
-  return allData;
-}
-
 
 function EnquiryTracker() {
   const location = useLocation();
@@ -237,11 +109,19 @@ function EnquiryTracker() {
     showNotification = () => {},
   } = authContext;
   const { confirmAsync, confirmDialog } = useConfirmDialog();
+  // A dashboard number links here with ?due=<date filter>&sc=<name>: the Pending tab opens on exactly those rows, so
+  // the saved filters are ignored (and kept). The link leaves the address as soon as a filter it sets is changed.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedDue = searchParams.get("due");
+  const dropLink = () => {
+    if (searchParams.size > 0) setSearchParams({}, { replace: true });
+  };
   const [searchTerm, setSearchTerm] = useState("");
   const [activeTab, setActiveTabState] = useState(() => {
-    return localStorage.getItem("enquiryTrackerActiveTab") || "pending";
+    return linkedDue ? "pending" : localStorage.getItem("enquiryTrackerActiveTab") || "pending";
   });
   const setActiveTab = (tabOrFn) => {
+    dropLink();
     setActiveTabState((prev) => {
       const nextTab = typeof tabOrFn === "function" ? tabOrFn(prev) : tabOrFn;
       if (typeof nextTab === "string") {
@@ -253,24 +133,33 @@ function EnquiryTracker() {
   const [isLoading, setIsLoading] = useState(true);
   const [pendingData, setPendingData] = useState([]);
   const [historyData, setHistoryData] = useState([]);
-  const [directEnquiryData, setDirectEnquiryData] = useState([]);
   const [showNewCallTrackerForm, setShowNewCallTrackerForm] = useState(false);
   const [newEnquiryPrefill, setNewEnquiryPrefill] = useState(null);
   const [showPopup, setShowPopup] = useState(false);
   const [selectedTracker, setSelectedTracker] = useState(null);
-  // These five filters live in a module-level store (filterPersistence.js) so
+  // These filters live in a module-level store (filterPersistence.js) so
   // they survive leaving this page for a form and coming back.
-  const [callingDaysFilter, setCallingDaysFilter] = usePersistedFilter("callingDays");
+  const [callingDaysFilter, saveCallingDaysFilter] = usePersistedFilter("callingDays", linkedDue && [linkedDue]);
+  const setCallingDaysFilter = (value) => {
+    dropLink();
+    saveCallingDaysFilter(value);
+  };
+  // Admins and HODs can pick an SC; an HOD only among the names they have access to.
+  const canPickSc = isAdmin() || Boolean(currentUser?.isHod);
+  // someone who cannot pick must not inherit the pick of the user logged in before them
+  const [scNameFilter, saveScNameFilter] = usePersistedFilter("sc", linkedDue ? searchParams.getAll("sc") : canPickSc ? undefined : []);
+  const setScNameFilter = (value) => {
+    dropLink();
+    saveScNameFilter(value);
+  };
   // Value filter over "Quotation Value Without Tax": "" (all) | "gte100000" | "lt100000"
-  const [valueFilter, setValueFilter] = usePersistedFilter("value");
-  const [currentStageFilter, setCurrentStageFilter] = usePersistedFilter("stage");
+  const [valueFilter, setValueFilter] = usePersistedFilter("value", linkedDue && "");
+  const [currentStageFilter, setCurrentStageFilter] = usePersistedFilter("stage", linkedDue && []);
   // Item filter: selected item names (any-of); matched against the views'
   // item_qty column server-side -- see applySharedFilters in queries.js.
-  const [itemFilter, setItemFilter] = usePersistedFilter("item");
+  const [itemFilter, setItemFilter] = usePersistedFilter("item", linkedDue && []);
   // Pending tab only: "blank" = rows with no quotation copy. Ignored on History.
-  const [quotationCopyFilter, setQuotationCopyFilter] = usePersistedFilter("copy");
-  const [scNameFilter] = useState("all");
-
+  const [quotationCopyFilter, setQuotationCopyFilter] = usePersistedFilter("copy", linkedDue && "");
 
   const [, setHasMorePending] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
@@ -279,7 +168,6 @@ function EnquiryTracker() {
   // gating in queries.js), no page-N navigation.
   const [itemsPerPage, setItemsPerPage] = useState(100);
   const [, setHasMoreHistory] = useState(true);
-  const [, setHasMoreDirectEnquiry] = useState(true);
   const [isSearching, setIsSearching] = useState(false);
 
   const [orderStatuses, setOrderStatuses] = useState({});
@@ -718,25 +606,13 @@ function EnquiryTracker() {
   // handleQuotationFileClick / regenerateQuotationPdf.js.
   const [regeneratingQuotationNo, setRegeneratingQuotationNo] = useState(null);
 
-  const [, setCallingDaysCounts] = useState({
-    pendingToday: 0,
-    pendingOverdue: 0,
-    pendingUpcoming: 0,
-    directToday: 0,
-    directOverdue: 0,
-    directUpcoming: 0,
-    historyToday: 0,
-    historyOlder: 0,
-  });
-
-  const [visibleColumns, setVisibleColumns] = useState(historyDefaultVisibility);
+  const [visibleColumns, setVisibleColumns] = useState(() => visibleUpTo(historyColumnsConfig, "acceptanceFile"));
   const [showColumnDropdown, setShowColumnDropdown] = useState(false);
 
   // Pending tab column visibility state
-  const [visiblePendingColumns, setVisiblePendingColumns] = useState(defaultVisibility);
+  const [visiblePendingColumns, setVisiblePendingColumns] = useState(() => visibleUpTo(columnsConfig, "quotationUpload"));
   const [, setShowPendingColumnDropdown] = useState(false);
 
-  const [, setShowDirectEnquiryColumnDropdown] = useState(false);
 
   // Item-Details modal: shows the item_name/quantity lines for one specific
   // enquiry or lead, fetched from lto_enquiry_items or lto_lead_items on
@@ -1191,96 +1067,6 @@ const handleSaveClick = async () => {
       return;
     }
 
-    // Handle Direct Enquiry tab - update enquiry_to_order table
-    if (activeTab === "directEnquiry") {
-      // Validate that we have a valid ID
-      if (!editedData.id && !editedData.dbId) {
-        showNotification("Error: No valid ID found for this record. Please refresh the page and try again.", "error");
-        console.error("Missing ID in editedData:", editedData);
-        return;
-      }
-
-      const updateId = editedData.id || editedData.dbId;
-      console.log("Updating Direct Enquiry record with ID:", updateId);
-
-      const directEnquiryUpdateData = {
-        enquiry_no: editedData.enquiry_no,
-        lead_source: editedData.lead_source,
-        company_name: editedData.company_name,
-        phone_number: editedData.phone_number,
-        sales_person_name: editedData.salesperson_name,
-        location: editedData.location,
-        email: editedData.email,
-        shipping_address: editedData.shipping_address,
-        enquiry_receiver_name: editedData.enquiry_receiver_name,
-        enquiry_assign_to_person: toDbPersons(editedData.enquiry_assign_to_person),
-        gst_number: editedData.gst_number,
-        enquiry_date: editedData.enquiry_date,
-        enquiry_for_state: editedData.enquiry_for_state,
-        project_name: editedData.project_name,
-        sales_type: editedData.sales_type,
-        enquiry_approach: editedData.enquiry_approach,
-        enquiry_status: editedData.enquiry_status,
-        customer_feedback: editedData.customer_feedback,
-        current_stage: editedData.current_stage,
-        next_call_date: convertDateToYYYYMMDD(editedData.next_call_date),
-        next_call_time: convertTimeTo24Hour(editedData.next_call_time),
-        sales_coordinator_name: editedData.sc_name,
-        calling_days: editedData.calling_days,
-      };
-
-      // Remove undefined/null values
-      Object.keys(directEnquiryUpdateData).forEach((key) => {
-        if (directEnquiryUpdateData[key] === undefined || directEnquiryUpdateData[key] === null) {
-          delete directEnquiryUpdateData[key];
-        }
-      });
-
-      console.log("Direct Enquiry Update Data:", directEnquiryUpdateData);
-      console.log("Updating record with ID:", updateId);
-
-      // Needed below to also clean up the OLD company's already_in_tracker
-      // if this edit renamed company_name -- fetched before the update so
-      // it's the pre-edit value, not what we're about to write.
-      const { data: beforeEditEnquiry } = await supabase
-        .from("lto_enquiries")
-        .select("company_name")
-        .eq("id", updateId)
-        .maybeSingle();
-      const previousCompanyName = beforeEditEnquiry?.company_name;
-
-      const { data: updatedData, error } = await supabase
-          .from("lto_enquiries")
-          .update(directEnquiryUpdateData)
-          .eq("id", updateId)
-          .select();
-
-      if (error) {
-        console.error("Direct Enquiry update error:", error);
-        showNotification(`Error updating record: ${error.message}`, "error");
-        throw error;
-      }
-
-      // company_name is editable here -- if it was renamed, recompute
-      // already_in_tracker for BOTH the old and new name so the row this
-      // record moved away from doesn't keep a stale tag (see
-      // src/utils/clientMasterTrackerSync.js).
-      if (directEnquiryUpdateData.company_name) {
-        try {
-          await recomputeAlreadyInTrackerForRename(previousCompanyName, directEnquiryUpdateData.company_name);
-        } catch (trackerSyncErr) {
-          console.error("Error recomputing already_in_tracker after Direct Enquiry edit:", trackerSyncErr);
-        }
-      }
-
-      console.log("Successfully updated Direct Enquiry record:", updatedData);
-      showNotification("Updated successfully!", "success");
-      fetchDirectEnquiryData(currentPage, searchTerm, getDateFiltersFromCallingDays());
-      setEditingRowId(null);
-      setEditedData({});
-      return;
-    }
-
     // Handle History tab - existing logic for enquiry_tracker / enquiry_tracker_for_leads
     const parseNumericField = (val) => {
       if (val === "" || val === undefined || val === null) return null;
@@ -1454,57 +1240,6 @@ const handleSaveClick = async () => {
     }
   };
 
-  // Robust helper to parse various date strings (DD-MM-YYYY, YYYY-MM-DD, DD/MM/YYYY)
-  const parseDateHelper = (dateStr) => {
-    if (!dateStr) return null;
-    try {
-      const cleanStr = String(dateStr).trim();
-      if (cleanStr.includes("-") || cleanStr.includes("/")) {
-        const separator = cleanStr.includes("-") ? "-" : "/";
-        const parts = cleanStr.split(separator);
-        if (parts[0].length === 4) {
-          return new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-        } else if (parts[2] && parts[2].length === 4) {
-          return new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
-        }
-      }
-      const d = new Date(cleanStr);
-      return isNaN(d.getTime()) ? null : d;
-    } catch {
-      return null;
-    }
-  };
-
-  // Helper function to check if a date is today
-  const isToday = (dateStr) => {
-    const date = parseDateHelper(dateStr);
-    if (!date || isNaN(date.getTime())) return false;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    date.setHours(0, 0, 0, 0);
-    return date.getTime() === today.getTime();
-  };
-
-  // Helper function to check if a date is overdue
-  const isOverdue = (dateStr) => {
-    const date = parseDateHelper(dateStr);
-    if (!date || isNaN(date.getTime())) return false;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    date.setHours(0, 0, 0, 0);
-    return date < today;
-  };
-
-  // Helper function to check if a date is upcoming
-  const isUpcoming = (dateStr) => {
-    const date = parseDateHelper(dateStr);
-    if (!date || isNaN(date.getTime())) return false;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    date.setHours(0, 0, 0, 0);
-    return date > today;
-  };
-
   const handleColumnToggle = (columnKey) => {
     setVisibleColumns((prev) => ({
       ...prev,
@@ -1533,7 +1268,6 @@ const handleSaveClick = async () => {
         setShowColumnDropdown(false);
         setShowSerialDropdown(false);
         setShowPendingColumnDropdown(false);
-        setShowDirectEnquiryColumnDropdown(false);
       }
     };
 
@@ -1856,13 +1590,6 @@ const handleSaveClick = async () => {
             dateFilters
           );
           break;
-        case "directEnquiry":
-          await fetchDirectEnquiryData(
-            currentPage,
-            searchTerm,
-            dateFilters
-          );
-          break;
         case "tenDays":
           await fetchTenDaysData(); // This was missing!
           break;
@@ -1891,6 +1618,8 @@ const handleSaveClick = async () => {
   const leadSourceRestriction = isAdmin() ? [] : getLeadSourcesToFilter();
 
   const { data: itemNameOptions = [] } = useItemNameOptions();
+  const { data: allScNames = [] } = useScNameOptions(canPickSc);
+  const scNames = canPickSc ? allScNames.filter((name) => isAdmin() || usernamesToFilter.includes(name)) : [];
 
   const pendingQuery = usePendingEnquiries({
     page: currentPage,
@@ -1901,6 +1630,18 @@ const handleSaveClick = async () => {
     quotationCopyFilter,
     valueFilter,
     callingDaysFilter,
+    scNameFilter,
+    isAdmin: isAdmin(),
+    usernamesToFilter,
+    leadSourceRestriction,
+    enabled: activeTab === "pending",
+  });
+
+  const { data: dueCounts } = usePendingDueCounts({
+    searchTerm,
+    currentStageFilter,
+    itemFilter,
+    valueFilter,
     scNameFilter,
     isAdmin: isAdmin(),
     usernamesToFilter,
@@ -1951,7 +1692,7 @@ const handleSaveClick = async () => {
       companyName: row.company_name || "",
       phoneNumber: row.phone_number || "",
       phoneNo: row.phone_number || "",
-      salespersonName: row.person_name || row.sales_person_name || row.assigned_to || "",
+      salespersonName: row.person_name || "",
       leadSource: row.lead_source || "",
       currentStage: row.current_stage || "",
       callingDate: formatDateToDDMMYYYY(row.last_activity_at) || "",
@@ -2088,9 +1829,9 @@ const handleSaveClick = async () => {
     acceptanceVia: row.acceptance_via || "",
     acceptanceFile: row.acceptance_file_upload || "",
     sc_name: row.assigned_to || "",
-    // "Person Name" should be the enquiry's contact person, not the SC --
-    // fall back to assigned_to only if no contact-person field is present.
-    salespersonName: row.person_name || row.sales_person_name || row.assigned_to || "",
+    assignedTo: row.assigned_to || "",
+    // the enquiry's contact person, not the SC
+    salespersonName: row.person_name || "",
     calling_days: row.calling_days || "",
     itemQty: row.item_qty || "",
     priority: determinePriority(row.enquiry_status || ""),
@@ -2123,161 +1864,6 @@ const handleSaveClick = async () => {
 
   const fetchHistoryData = () => {
     queryClient.invalidateQueries({ queryKey: ["enquiryTracker", "history"] });
-  };
-
-  // _page kept for call-site positional compatibility (fetchAllRows
-  // paginates internally instead).
-  const fetchDirectEnquiryData = async (
-    _page = 1, // eslint-disable-line no-unused-vars
-    searchTerm = "",
-    dateFilters = {}
-  ) => {
-    setIsLoading(true);
-
-    const buildQuery = () => {
-      let query = supabase
-        .from("lto_enquiries")
-        .select("*", { count: "exact" })
-        .not("planned_at", "is", null)
-        .order("created_at", { ascending: true });
-
-    // Add date filtering for direct enquiry data
-    if (dateFilters.today) {
-      const today = new Date().toISOString().split("T")[0];
-      query = query
-        .gte("next_call_date", today)
-        .lt(
-          "next_call_date",
-          new Date(Date.now() + 86400000).toISOString().split("T")[0]
-        );
-    } else if (dateFilters.overdue) {
-      const today = new Date().toISOString().split("T")[0];
-      query = query.lt("next_call_date", today);
-    } else if (dateFilters.upcoming) {
-      const today = new Date().toISOString().split("T")[0];
-      query = query.gt("next_call_date", today);
-    }
-
-    if (searchTerm) {
-      // Loose, word-order-independent AND symbol-insensitive match (same
-      // approach as applySharedFilters in queries.js): each token must match
-      // enquiry_no/company_name/sales_person_name/phone_number SOMEWHERE,
-      // ignoring punctuation on both sides -- chaining .or() calls ANDs the
-      // token-level OR groups together.
-      tokenizeLoose(searchTerm).forEach((token) => {
-        const p = buildPgLooseToken(token);
-        query = query.or(
-          `enquiry_no.imatch.${p},company_name.imatch.${p},sales_person_name.imatch.${p},phone_number.imatch.${p}`
-        );
-      });
-    }
-
-    if (!isAdmin()) {
-      const leadSourceRestriction = getLeadSourcesToFilter();
-      if (leadSourceRestriction && leadSourceRestriction.length > 0) {
-        // Lead-source-restricted account: every record from that source,
-        // regardless of assignee -- replaces the name-based filter below.
-        query = query.in("lead_source", leadSourceRestriction);
-      } else if (currentUser && currentUser.username) {
-        const usernamesToFilter = getUsernamesToFilter();
-        query = query.in("sales_coordinator_name", usernamesToFilter);
-      }
-    }
-
-    // Apply SC name filter for admin
-    if (isAdmin() && scNameFilter !== "all") {
-      query = query.eq("sales_coordinator_name", scNameFilter);
-    }
-
-      return query;
-    };
-
-    try {
-      const data = await fetchAllRows(buildQuery);
-      
-      // ✅ Transform data first
-      const transformedData = data.map((item, index) => ({
-        id: item.id, // Use actual database ID
-        dbId: item.id, // Store database ID separately for clarity
-        serialNo: index + 1,
-        timestamp: formatDateToDDMMYYYY(item.timestamp) || "",
-        enquiry_no: item.enquiry_no || "",
-        lead_receiver_name: item.enquiry_receiver_name || "",
-        lead_source: item.lead_source || "",
-        phone_number: item.phone_number || "",
-        salesperson_name: item.sales_person_name || "",
-        company_name: item.company_name || "",
-        current_stage: item.current_stage || "",
-        calling_days: item.calling_days || "",
-        priority: determinePriority(item.lead_source || ""),
-        sc_name: item.sales_coordinator_name || "",
-        nextCallDate: item.next_call_date || "",
-        // New columns added
-        location: item.location || "",
-        email: item.email || "",
-        shipping_address: item.shipping_address || "",
-        enquiry_receiver_name: item.enquiry_receiver_name || "",
-        enquiry_assign_to_person: toPersonList(item.enquiry_assign_to_person),
-        gst_number: item.gst_number || "",
-        enquiry_date: item.enquiry_date || "",
-        enquiry_for_state: item.enquiry_for_state || "",
-        project_name: item.project_name || "",
-        sales_type: item.sales_type || "",
-        enquiry_approach: item.enquiry_approach || "",
-        // Additional requested columns
-        enquiry_status: item.enquiry_status || "",
-        customer_feedback: item.customer_feedback || "",
-        send_quotation_no: item.send_quotation_no || "",
-        quotation_shared_by: item.quotation_shared_by || "",
-        quotation_number: item.quotation_number || "",
-        quotation_value_without_tax: item.quotation_value_without_tax || "",
-        quotation_value_with_tax: item.quotation_value_with_tax || "",
-        quotation_upload: item.quotation_upload || "",
-        quotation_remarks: item.quotation_remarks || "",
-        quotation_validator_name: item.quotation_validator_name || "",
-        quotation_send_status: item.quotation_send_status || "",
-        quotation_validation_remark: item.quotation_validation_remark || "",
-        send_faq_video: item.send_faq_video || false,
-        send_product_video: item.send_product_video || false,
-        send_offer_video: item.send_offer_video || false,
-        send_product_catalog: item.send_product_catalog || false,
-        send_product_image: item.send_product_image || false,
-        next_call_time: formatTimeTo12Hour(item.next_call_time) || "",
-        is_order_received_status: item.is_order_received_status || "",
-        if_no_reason_status: item.if_no_reason_status || "",
-        if_no_reason_remark: item.if_no_reason_remark || "",
-        transport_mode: item.transport_mode || "",
-        order_location: item.order_location || "",
-        conveyed_for_registration_form: item.conveyed_for_registration_form || false,
-        sales_coordinator_name: item.sales_coordinator_name || "",
-        order_no: item.order_no || "",
-        amount_with_gst: item.amount_with_gst || "",
-        total_qty: item.total_qty || "",
-        destination: item.destination || "",
-        po_number: item.po_number || "",
-      }));
-
-      // ✅ Sort by numeric part of enquiry_no (e.g., "En-1" -> 1, "En-10" -> 10)
-      const sortedData = transformedData.sort((a, b) => {
-        const numA =
-          parseInt((a.enquiry_no || "").replace(/^En-/i, ""), 10) || 0;
-        const numB =
-          parseInt((b.enquiry_no || "").replace(/^En-/i, ""), 10) || 0;
-        return numA - numB;
-      });
-
-      setDirectEnquiryData(sortedData);
-
-      // Check if there's more data
-      setHasMoreDirectEnquiry(false); // We fetched all data
-
-      setIsLoading(false);
-      return sortedData;
-    } catch (err) {
-      console.error("Error fetching direct enquiry data:", err);
-      setIsLoading(false);
-      return [];
-    }
   };
 
   // 4. Create a function to convert callingDaysFilter to dateFilters object
@@ -2315,7 +1901,6 @@ const handleSaveClick = async () => {
         // Reset hasMore flags for search
         setHasMorePending(true);
         setHasMoreHistory(true);
-        setHasMoreDirectEnquiry(true);
 
         // Get date filters from callingDaysFilter
         const dateFilters = getDateFiltersFromCallingDays();
@@ -2327,9 +1912,6 @@ const handleSaveClick = async () => {
               break;
             case "history":
               await fetchHistoryData(1, searchTerm, dateFilters);
-              break;
-            case "directEnquiry":
-              await fetchDirectEnquiryData(1, searchTerm, dateFilters);
               break;
           }
           setIsSearching(false);
@@ -2344,7 +1926,6 @@ const handleSaveClick = async () => {
         // Reset hasMore flags
         setHasMorePending(true);
         setHasMoreHistory(true);
-        setHasMoreDirectEnquiry(true);
 
         // Get date filters from callingDaysFilter
         const dateFilters = getDateFiltersFromCallingDays();
@@ -2356,9 +1937,6 @@ const handleSaveClick = async () => {
               break;
             case "history":
               await fetchHistoryData(1, "", dateFilters);
-              break;
-            case "directEnquiry":
-              await fetchDirectEnquiryData(1, "", dateFilters);
               break;
           }
         };
@@ -2433,151 +2011,10 @@ const handleSaveClick = async () => {
     setCurrentPage(1);
     setHasMorePending(true);
     setHasMoreHistory(true);
-    setHasMoreDirectEnquiry(true);
-  }, [activeTab, searchTerm, callingDaysFilter, valueFilter, currentStageFilter, itemFilter, quotationCopyFilter]);
-
-  const fetchCallingDaysCounts = async () => {
-    try {
-      const today = new Date().toISOString().split("T")[0];
-
-      const currentUser = JSON.parse(localStorage.getItem("currentUser"));
-      const role = localStorage.getItem("userType");
-      // Helper function to conditionally apply user filter
-      const withRoleFilter = (table) => {
-        const query = supabase
-          .from(table)
-          .select("*", { count: "exact", head: true });
-        if (role === "user" && currentUser?.username && (table === "lto_enquiries" || table === "lto_client_master")) {
-          const usernamesToFilter = getUsernamesToFilter();
-          return query.in("sales_coordinator_name", usernamesToFilter);
-        } else if (role === "user" && currentUser?.username && table === "lto_leads") {
-          const usernamesToFilter = getUsernamesToFilter();
-          return query.in("sc_name", usernamesToFilter);
-        }
-        return query;
-      };
-
-      // Leads
-      const { count: pendingToday } = await withRoleFilter("lto_enquiry_tracker_for_leads")
-        .is("is_order_received_status", null)
-        .eq("next_call_date", today);
-
-      const { count: pendingOverdue } = await withRoleFilter("lto_enquiry_tracker_for_leads")
-        .is("is_order_received_status", null)
-        .lt("next_call_date", today);
-
-      const { count: pendingUpcoming } = await withRoleFilter("lto_enquiry_tracker_for_leads")
-        .is("is_order_received_status", null)
-        .gt("next_call_date", today);
-
-      // Direct Enquiries
-      const { count: directToday } = await withRoleFilter("lto_enquiry_tracker")
-        .is("is_order_received_status", null)
-        .eq("next_call_date", today);
-
-      const { count: directOverdue } = await withRoleFilter("lto_enquiry_tracker")
-        .is("is_order_received_status", null)
-        .lt("next_call_date", today);
-
-      const { count: directUpcoming } = await withRoleFilter("lto_enquiry_tracker")
-        .is("is_order_received_status", null)
-        .gt("next_call_date", today);
-
-      // History
-      const { count: historyToday } = await withRoleFilter("lto_enquiry_tracker")
-        .not("is_order_received_status", "is", null)
-        .eq("next_call_date", today);
-
-      const { count: historyOlder } = await withRoleFilter(
-        "lto_enquiry_tracker"
-      ).not("is_order_received_status", "is", null).lt("next_call_date", today);
-
-      setCallingDaysCounts({
-        pendingToday: pendingToday || 0,
-        pendingOverdue: pendingOverdue || 0,
-        pendingUpcoming: pendingUpcoming || 0,
-        directToday: directToday || 0,
-        directOverdue: directOverdue || 0,
-        directUpcoming: directUpcoming || 0,
-        historyToday: historyToday || 0,
-        historyOlder: historyOlder || 0,
-      });
-    } catch (error) {
-      console.error("Error fetching calling days counts:", error);
-    }
-  };
-
-  useEffect(() => {
-    fetchCallingDaysCounts();
-  }, []);
-
-  // Memoized -- this iterates the full data array for the active tab
-  // (potentially hundreds of rows) and previously re-ran on every render,
-  // including every keystroke of the unrelated searchTerm input.
-  const filterCounts = useMemo(() => {
-    const counts = {
-      today: 0,
-      overdue: 0,
-      upcoming: 0,
-      older: 0,
-    };
-
-    if (activeTab === "pending") {
-      pendingData.forEach((tracker) => {
-        const nextCallDate1 =
-          tracker.nextCallDate || tracker.nextCallDate1 || tracker.Calling_Days || tracker.calling_days || tracker.plannedAt || "";
-        if (isToday(nextCallDate1)) counts.today++;
-        else if (isOverdue(nextCallDate1)) counts.overdue++;
-        else if (isUpcoming(nextCallDate1)) counts.upcoming++;
-      });
-    } else if (activeTab === "directEnquiry") {
-      directEnquiryData.forEach((tracker) => {
-        const nextCallDate = tracker.nextCallDate || tracker.nextCallDate1 || tracker.calling_days || tracker.Calling_Days || tracker.plannedAt || "";
-        if (isToday(nextCallDate)) counts.today++;
-        else if (isOverdue(nextCallDate)) counts.overdue++;
-        else if (isUpcoming(nextCallDate)) counts.upcoming++;
-      });
-    } else if (activeTab === "history") {
-      // History matches on Timestamp (created_at), not Next-Call Date --
-      // same field the "Timestamp" column itself renders (see mapHistoryRow).
-      historyData.forEach((tracker) => {
-        const timestamp = tracker.created_at || "";
-        if (isToday(timestamp)) counts.today++;
-        else if (timestamp && parseDateHelper(timestamp)) counts.older++;
-      });
-    }
-
-    return counts;
-  }, [activeTab, pendingData, directEnquiryData, historyData]);
-
-  // ─── Merge directEnquiry into pending and Deduplicate ─────────────────────────
-  const allPendingRaw = [
-    ...(pendingData || []),
-    ...(directEnquiryData || [])
-  ];
-  
-  const pendingMap = new Map();
-  allPendingRaw.forEach(item => {
-    const id = item.lead_no || item.leadNo || item.enquiry_no || item.dbId || item.id;
-    const isLead = item.tableSource === 'leads_to_order' || item.tableSource === 'leads' || String(id || '').toUpperCase().startsWith('LD-');
-    if (id && !pendingMap.has(id)) {
-      pendingMap.set(id, {
-        ...item,
-        enquiryType: isLead ? 'Lead' : 'Direct Enquiry'
-      });
-    } else if (!id) {
-      // Fallback for items without a clear ID
-      pendingMap.set(Math.random(), {
-        ...item,
-        enquiryType: isLead ? 'Lead' : 'Direct Enquiry'
-      });
-    }
-  });
-  
-  const mergedPending = Array.from(pendingMap.values());
+  }, [activeTab, searchTerm, callingDaysFilter, scNameFilter, valueFilter, currentStageFilter, itemFilter, quotationCopyFilter]);
 
   // ─── Filtered data (client-side search + filter) ──────────────────────────
-  const applyFilters = (list, tab) => list.filter(tracker => {
+  const applyFilters = (list) => list.filter(tracker => {
     if (searchTerm) {
       // Loose + symbol-insensitive match re-applied client-side, same
       // reasoning as applySharedFilters (queries.js): every typed token
@@ -2599,33 +2036,12 @@ const handleSaveClick = async () => {
     if (currentStageFilter.length > 0) {
       if (!currentStageFilter.includes(tracker.currentStage || "")) return false;
     }
-    if (callingDaysFilter.length > 0) {
-      if (tab === "history") {
-        // History matches on Timestamp (created_at), not Next-Call Date --
-        // same field the "Timestamp" column itself renders.
-        const dateVal = tracker.created_at || "";
-        const ok = callingDaysFilter.some(f => {
-          if (f === "today") return isToday(dateVal);
-          if (f === "older") return !isToday(dateVal) && !!parseDateHelper(dateVal);
-          return false;
-        });
-        if (!ok) return false;
-      } else {
-        const dateVal = tracker.nextCallDate || tracker.nextCallDate1 || tracker.Calling_Days || tracker.calling_days || tracker.callingDate || tracker.plannedAt || "";
-        const ok = callingDaysFilter.some(f => {
-          if (f === "today") return isToday(dateVal);
-          if (f === "overdue") return isOverdue(dateVal);
-          if (f === "upcoming") return isUpcoming(dateVal);
-          return false;
-        });
-        if (!ok) return false;
-      }
-    }
+    // The date filter is not checked again here: the query has applied it, by a rule each tab has of its own.
     return true;
   });
 
-  const filteredPending = applyFilters(mergedPending, "pending");
-  const filteredHistory = applyFilters(historyData || [], "history");
+  const filteredPending = applyFilters(pendingData);
+  const filteredHistory = applyFilters(historyData || []);
 
   // ─── Pagination ───────────────────────────────────────────────────────────
   // The page-reset-on-change effect now lives earlier in this file, merged
@@ -2687,7 +2103,6 @@ const handleSaveClick = async () => {
   const renderRowCells = (tracker, visibleState, config = columnsConfig) => {
     return config.map(opt => {
       if (!visibleState[opt.key]) return null;
-      if (opt.key === "salespersonName" && !isAdmin()) return null;
 
       const val = resolveCellValue(tracker, opt);
 
@@ -2841,6 +2256,8 @@ const handleSaveClick = async () => {
       <div className="grid grid-cols-2 gap-2 text-sm text-gray-600">
         <div><span className="block text-xs text-gray-400">Phone</span><p className="font-medium">{tracker.phoneNo}</p></div>
         <div><span className="block text-xs text-gray-400">Stage</span><p className="text-primary font-medium">{tracker.currentStage || "Pending"}</p></div>
+        <div><span className="block text-xs text-gray-400">SC</span><p className="font-medium">{tracker.assignedTo || "—"}</p></div>
+        <div><span className="block text-xs text-gray-400">Next follow-up</span><p className="font-medium">{tracker.nextCallDate || "—"}</p></div>
       </div>
       <div className="pt-2 border-t flex justify-end">
         <Link
@@ -2866,6 +2283,7 @@ const handleSaveClick = async () => {
       <div className="grid grid-cols-2 gap-2 text-sm text-gray-600">
         <div><span className="block text-xs text-gray-400">Stage</span><p className="text-primary font-medium">{tracker.currentStage}</p></div>
         <div><span className="block text-xs text-gray-400">Status</span><p>{tracker.enquiryStatus}</p></div>
+        <div><span className="block text-xs text-gray-400">SC</span><p className="font-medium">{tracker.assignedTo || "—"}</p></div>
       </div>
       <div className="pt-2 border-t">
         <button type="button" onClick={() => { setSelectedTracker(tracker); setShowPopup(true); }} className="flex h-9 w-full items-center justify-center rounded-md border border-input bg-card text-sm font-medium text-foreground transition-colors hover:bg-accent">
@@ -2877,7 +2295,7 @@ const handleSaveClick = async () => {
 
   // ─── CSV export ──────────────────────────────────────────────────────────
   // ALL rows of the current tab + filters (loaded in chunks), visible columns only,
-  // same labels/order as the table (and the admin-only Person column rule).
+  // same labels/order as the table.
   const [isExporting, setIsExporting] = useState(false);
   const [exportLoaded, setExportLoaded] = useState(0);
   const handleExport = async () => {
@@ -2902,7 +2320,6 @@ const handleSaveClick = async () => {
       const visibleState = activeTab === "pending" ? visiblePendingColumns : visibleColumns;
       const columns = config
         .filter(opt => visibleState[opt.key])
-        .filter(opt => opt.key !== "salespersonName" || isAdmin())
         .map(opt => ({
           label: opt.label,
           get: (row) => {
@@ -2927,13 +2344,7 @@ const handleSaveClick = async () => {
         { label: "Actions", className: "sticky left-0 z-30 bg-secondary border-r border-brand-200" }
       ];
       columnsConfig.forEach(opt => {
-        if (visiblePendingColumns[opt.key]) {
-          if (opt.key === "salespersonName") {
-            if (isAdmin()) baseHeaders.push(opt.label);
-          } else {
-            baseHeaders.push(opt.label);
-          }
-        }
+        if (visiblePendingColumns[opt.key]) baseHeaders.push(opt.label);
       });
       return baseHeaders;
     }
@@ -2942,7 +2353,6 @@ const handleSaveClick = async () => {
       "Actions",
       ...historyColumnsConfig
         .filter(opt => visibleColumns[opt.key])
-        .filter(opt => opt.key !== "salespersonName" || isAdmin())
         .map(opt => opt.label)
     ];
     return historyHeaders;
@@ -2967,7 +2377,10 @@ const handleSaveClick = async () => {
         quotationCopyFilter={quotationCopyFilter}
         setQuotationCopyFilter={setQuotationCopyFilter}
         itemOptions={itemNameOptions}
-        filterCounts={filterCounts}
+        filterCounts={dueCounts}
+        scNames={scNames}
+        scNameFilter={scNameFilter}
+        setScNameFilter={setScNameFilter}
         showColumnDropdown={showColumnDropdown}
         setShowColumnDropdown={setShowColumnDropdown}
         visibleColumns={visibleColumns}
@@ -2979,7 +2392,7 @@ const handleSaveClick = async () => {
         handleColumnTogglePending={handleColumnTogglePending}
         pendingColumnOptions={pendingColumnOptions}
         setShowNewCallTrackerForm={setShowNewCallTrackerForm}
-        pendingCallTrackers={mergedPending}
+        pendingCallTrackers={pendingData}
         historyCallTrackers={historyData}
         currentStageOptions={CURRENT_STAGE_OPTIONS}
         exportTotal={activeEnquiryQuery.data?.totalCount || 0}
@@ -2989,7 +2402,7 @@ const handleSaveClick = async () => {
       />
 
       <div className="flex-1 flex flex-col min-h-0 mt-1">
-        {isLoading ? (
+        {isLoading || activeEnquiryQuery.isLoading ? (
           <div className="p-8 text-center flex-1 flex flex-col justify-center items-center bg-card rounded-lg border" role="status">
             <div className="inline-block animate-spin rounded-full h-8 w-8 border-2 border-brand-200 border-t-primary mb-4" aria-hidden="true"></div>
             <p className="text-muted-foreground text-sm">Loading Enquiry tracker data...</p>
@@ -3028,7 +2441,6 @@ const handleSaveClick = async () => {
             if (shouldRefresh) {
               const dateFilters = getDateFiltersFromCallingDays();
               fetchPendingData(1, searchTerm, false, dateFilters);
-              fetchDirectEnquiryData(1, searchTerm, false, dateFilters);
             }
           }}
         />

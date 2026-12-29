@@ -7,13 +7,11 @@ import { fetchAllRows } from "../../utils/fetchAllRows";
 // Local YYYY-MM-DD, NOT `date.toISOString().split("T")[0]` -- toISOString()
 // converts to UTC first, so in any timezone ahead of UTC (IST, +5:30) local
 // midnight becomes the previous day's evening in UTC, silently shifting
-// every "today" cutoff (Today/Overdue/Upcoming) back by a day. Same fix as
+// every "today" cutoff back by a day. Same fix as
 // call-tracker/queries.js's getLocalTodayStr.
-function toLocalDateStr(date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
 function getLocalTodayStr() {
-  return toLocalDateStr(new Date());
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
 // enquiry_pending_view derives its quotation/validation/order columns from a
@@ -100,7 +98,10 @@ async function attachMergedTrackerFields(rows) {
   // row regardless of which fields it set).
   const lastFollowUpAtByRecordId = new Map();
   rowsByRecordId.forEach((trackerRows, recordId) => {
-    const sorted = [...trackerRows].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+    // imported rows share a timestamp; then the later stage is the newer row, as in enquiry_pending_view
+    const sorted = [...trackerRows].sort((a, b) =>
+      new Date(a.created_at) - new Date(b.created_at)
+      || CURRENT_STAGE_OPTIONS.indexOf(a.current_stage) - CURRENT_STAGE_OPTIONS.indexOf(b.current_stage));
     mergedByRecordId.set(recordId, mergeRowsChronologically(sorted));
     lastFollowUpAtByRecordId.set(recordId, sorted[sorted.length - 1]?.created_at || null);
   });
@@ -304,25 +305,55 @@ function applySharedFilters(query, { searchTerm, currentStageFilter, itemFilter,
     q = q.in("lead_source", leadSourceRestriction);
   } else if (!isAdmin && usernamesToFilter && usernamesToFilter.length > 0) {
     q = q.in("assigned_to", usernamesToFilter);
-  } else if (isAdmin && scNameFilter && scNameFilter !== "all") {
-    q = q.eq("assigned_to", scNameFilter);
   }
+  if (scNameFilter?.length > 0) q = q.in("assigned_to", scNameFilter);
 
   return q;
 }
 
-// Pending tab's calling-days filter (Today/Overdue/Upcoming) matches on
-// Next-Call Date.
+// Pending tab's date filter. follow_up_due is worked out in the view (Database/82_pending_view_follow_up_due.sql)
+// by the dashboard's own rule, so a filter here lists exactly the rows behind a dashboard number.
+const DUE_VALUES = ["today", "overdue", "first-call-pending", "upcoming"];
 function applyPendingCallingDaysFilter(query, callingDaysFilter) {
-  if (!callingDaysFilter || callingDaysFilter.length === 0) return query;
-  const today = getLocalTodayStr();
-  const tomorrow = toLocalDateStr(new Date(Date.now() + 86400000));
-  const clauses = [];
-  if (callingDaysFilter.includes("today")) clauses.push(`and(next_call_date.gte.${today},next_call_date.lt.${tomorrow})`);
-  if (callingDaysFilter.includes("overdue")) clauses.push(`next_call_date.lt.${today}`);
-  if (callingDaysFilter.includes("upcoming")) clauses.push(`next_call_date.gte.${tomorrow}`);
-  if (clauses.length === 0) return query;
-  return query.or(clauses.join(","));
+  const due = (callingDaysFilter || []).filter((f) => DUE_VALUES.includes(f));
+  return due.length > 0 ? query.in("follow_up_due", due) : query;
+}
+
+// How many pending rows each date filter would list with the other filters as they are.
+export function usePendingDueCounts({ enabled, ...filters }) {
+  return useQuery({
+    queryKey: ["enquiryTracker", "pending", "dueCounts", filters],
+    enabled,
+    placeholderData: (prev) => prev,
+    queryFn: async () => {
+      const { data, error } = await fetchAllRows(
+        () => applySharedFilters(supabase.from("enquiry_pending_view").select("follow_up_due").order("record_id"), filters),
+        2
+      );
+      if (error) throw error;
+      const counts = Object.fromEntries(DUE_VALUES.map((v) => [v, 0]));
+      data.forEach((row) => counts[row.follow_up_due]++);
+      return counts;
+    },
+  });
+}
+
+// Every SC who has or had an enquiry, for the SC filter.
+export function useScNameOptions(enabled) {
+  return useQuery({
+    queryKey: ["enquiryTracker", "scNameOptions"],
+    enabled,
+    staleTime: 30 * 60 * 1000,
+    queryFn: async () => {
+      const [enquiries, pending] = await Promise.all([
+        fetchAllRows(() => supabase.from("lto_enquiries").select("sales_coordinator_name").order("id"), 6),
+        // the leads among the open records
+        fetchAllRows(() => supabase.from("enquiry_pending_view").select("sales_coordinator_name:assigned_to").eq("source_type", "lead").order("record_id"), 1),
+      ]);
+      if (enquiries.error || pending.error) throw enquiries.error || pending.error;
+      return [...new Set([...enquiries.data, ...pending.data].map((r) => r.sales_coordinator_name).filter(Boolean))].sort();
+    },
+  });
 }
 
 // History tab's calling-days filter (Today's Calls/Older Calls) matches on
