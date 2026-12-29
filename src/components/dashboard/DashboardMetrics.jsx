@@ -1,8 +1,8 @@
-// DashboardMetrics.jsx - follow-up cards with today's done/target circle, pipeline / conversion / lost cards,
+// DashboardMetrics.jsx - orders till date, follow-up cards with today's done/target circle, pipeline / conversion / lost cards,
 // this month against last month, and the
 // per-SC breakup for admins and HODs. Numbers: lto_dashboard_sc_metrics, one row per SC (scRows).
 
-import { useDeferredValue, useMemo } from "react"
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react"
 import { AlertCircleIcon } from "../Icons"
 import { todayIST } from "../../utils/dashboardMetrics"
 
@@ -67,6 +67,28 @@ const ORDERS = [
     ],
   },
 ]
+
+// Orders by the day they were received. The dates match lto_dashboard_orders_till_date: the year stops at the end of
+// last month, the month stops yesterday, the week includes today.
+const tillDateGroups = () => {
+  const [y, m, day] = todayIST().split("-").map(Number)
+  const label = (d) => `${d.getDate()} ${d.toLocaleString("en-IN", { month: "short" })}`
+  const monday = new Date(y, m - 1, day - ((new Date(y, m - 1, day).getDay() + 6) % 7))
+  const group = (title, key, note) => ({
+    title,
+    tone: "none",
+    note,
+    cards: [
+      { key: `${key}_count`, label: "Orders received" },
+      { key: `${key}_value`, label: "Value without tax", money: true },
+    ],
+  })
+  return [
+    group("Year till Date", "ytd", m === 4 ? "Starts next month" : `1 Apr – ${label(new Date(y, m - 1, 0))}`),
+    group("Month till Date", "mtd", day === 1 ? "Starts tomorrow" : `1 – ${label(new Date(y, m - 1, day - 1))}`),
+    group("Week till Date", "wtd", `${label(monday)} – today`),
+  ]
+}
 
 const THIS_WEEK = "Monday till today"
 // The visit types come with the numbers (visit_types of lto_dashboard_field_sales), so a new type needs no change here.
@@ -137,11 +159,11 @@ const groupTint = (tone) => (tone ? TONES[tone].soft : "bg-secondary")
 const groupColumns = (groups) => groups.flatMap((g) => g.cards.map((c, i) => ({ ...c, tone: g.tone, edge: i === 0 ? GROUP_EDGE : "" })))
 const sum = (rows, key) => rows.reduce((total, row) => total + Number(row[key] || 0), 0)
 
-function DashboardMetrics({ scRows, isUpdating, error, toolbar, wholeTeam, scFilter = "all", children }) {
+function DashboardMetrics({ scRows, isUpdating, error, tillDateRows, tillDateError, toolbar, wholeTeam, scFilter = "all", children }) {
   const loaded = Boolean(scRows)
-  const rows = useMemo(
-    () => (scRows || []).filter((r) => !wholeTeam || scFilter === "all" || r.sc === scFilter),
-    [scRows, wholeTeam, scFilter]
+  const [rows, tillDate] = useMemo(
+    () => [scRows, tillDateRows].map((all) => (all || []).filter((r) => !wholeTeam || scFilter === "all" || r.sc === scFilter)),
+    [scRows, tillDateRows, wholeTeam, scFilter]
   )
   // The totals paint first, the per-SC tables right after.
   const tableRows = useDeferredValue(wholeTeam ? rows : NO_ROWS, NO_ROWS)
@@ -175,6 +197,11 @@ function DashboardMetrics({ scRows, isUpdating, error, toolbar, wholeTeam, scFil
           </p>
         </div>
       )}
+
+      {tillDateError && (
+        <p role="alert" className="bg-card px-4 py-3 text-sm text-destructive">Unable to load the orders till date ({tillDateError}). Try refreshing the page.</p>
+      )}
+      <TotalCards groups={tillDateGroups()} rows={tillDate} loaded={Boolean(tillDateRows)} columns="@4xl:grid-cols-3" />
 
       <div className="grid grid-cols-1 gap-px @4xl:grid-cols-2">
         {FOLLOW_UPS.map((group) => (
@@ -225,7 +252,7 @@ function TotalCards({ groups, rows, loaded, columns }) {
                   <p className="text-xs text-muted-foreground">{o.label}</p>
                   {loaded ? (
                     <p className={`mt-0.5 text-xl font-semibold leading-7 tabular-nums @4xl:text-base @4xl:leading-7 @6xl:text-xl ${value > 0 ? TONES[group.tone].text : "text-foreground"}`}>
-                      {o.money ? rupees(value) : num(value)}
+                      <CountUp value={value} format={o.money ? rupees : num} />
                     </p>
                   ) : (
                     <Skeleton />
@@ -289,6 +316,41 @@ export function FieldSalesSection({ rows, error, wholeTeam }) {
   )
 }
 
+const COUNT_UP_MS = 1500
+// Counts from 0 to the value when it first appears, and from the number on screen when it changes later.
+function useCountUp(value) {
+  const [shown, setShown] = useState(0)
+  const current = useRef(0)
+  useEffect(() => {
+    const from = current.current
+    if (from === value) return
+    const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : COUNT_UP_MS
+    const start = performance.now()
+    let frame
+    const step = () => {
+      const passed = performance.now() - start
+      // fast first, slowing down into the final number
+      current.current = passed >= duration ? value : Math.round(value - (value - from) * (1 - passed / duration) ** 3)
+      setShown(current.current)
+      if (passed < duration) frame = requestAnimationFrame(step)
+    }
+    frame = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(frame)
+  }, [value])
+  return shown
+}
+
+// The final number holds the width (nothing beside it moves) and is what screen readers get.
+function CountUp({ value, format }) {
+  const shown = useCountUp(value)
+  return (
+    <span className="relative inline-block">
+      <span className="opacity-0">{format(value)}</span>
+      <span aria-hidden="true" className="absolute inset-y-0 left-0 select-none whitespace-nowrap">{format(shown)}</span>
+    </span>
+  )
+}
+
 const Skeleton = () => <div className="mt-1 h-6 w-14 animate-pulse rounded bg-secondary" role="status" aria-label="Loading" />
 
 const RADIUS = 34
@@ -297,7 +359,9 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS
 // done / target for today, where target = done + still pending.
 function TargetRing({ label, loaded, done, pending }) {
   const target = done + pending
-  const share = loaded && target > 0 ? done / target : 0
+  // capped: after an SC switch the count comes down from the other SC's number
+  const shown = Math.min(useCountUp(loaded ? done : 0), target)
+  const share = target > 0 ? shown / target : 0
   const tone = TONES[loaded ? progressTone(done, target) : "none"]
   return (
     <div className="flex flex-col items-center gap-1 text-center">
@@ -307,11 +371,11 @@ function TargetRing({ label, loaded, done, pending }) {
           <circle
             cx="40" cy="40" r={RADIUS} fill="none" strokeWidth="6" strokeLinecap="round"
             strokeDasharray={`${share * CIRCUMFERENCE} ${CIRCUMFERENCE}`}
-            className={`transition-all duration-700 motion-reduce:transition-none ${share > 0 ? tone.stroke : "opacity-0"}`}
+            className={share > 0 ? tone.stroke : "opacity-0"}
           />
         </svg>
         <span className={`absolute inset-0 flex items-center justify-center font-bold tabular-nums ${`${done}/${target}`.length > 6 ? "text-xs @2xl:text-sm" : "text-sm @2xl:text-lg"} ${tone.text}`}>
-          {loaded ? <span aria-label={`${done} done out of ${target}`}>{done}/{target}</span> : <Skeleton />}
+          {loaded ? <span role="img" aria-label={`${done} done out of ${target}`}>{shown}/{target}</span> : <Skeleton />}
         </span>
       </div>
       <p className="text-xs font-medium text-foreground">{label}</p>
@@ -355,7 +419,7 @@ function MonthlyCard({ rows, tableRows, loaded }) {
               {loaded ? (
                 <>
                   <p className="mt-0.5 flex flex-wrap items-center gap-2">
-                    <span className="text-xl font-semibold leading-7 tabular-nums text-foreground">{show(m, now)}</span>
+                    <span className="text-xl font-semibold leading-7 tabular-nums text-foreground"><CountUp value={now} format={m.money ? rupees : num} /></span>
                     <Change now={now} before={before} />
                   </p>
                   <p className="text-xs text-muted-foreground">Last month {show(m, before)}</p>

@@ -1,4 +1,5 @@
-// The dashboard's requests: lto_dashboard_sc_metrics (Database/77_dashboard_sc_metrics.sql), one row per SC, and
+// The dashboard's requests: lto_dashboard_sc_metrics (Database/77_dashboard_sc_metrics.sql) and
+// lto_dashboard_orders_till_date (Database/81_dashboard_orders_till_date.sql), one row per SC, and
 // lto_dashboard_field_sales (Database/80_dashboard_field_sales.sql), one row per field person plus a team row.
 import { useEffect, useContext } from "react"
 import { useQuery } from "@tanstack/react-query"
@@ -47,6 +48,19 @@ export function useDashboardMetrics() {
     initialDataUpdatedAt: 0, // saved numbers are always refreshed
   })
 
+  const tillDate = useQuery({
+    // the date makes a page left open overnight ask again
+    queryKey: ["dashboardTillDate", request],
+    queryFn: async () => {
+      const { data: rows, error: rpcError } = await supabase.rpc("lto_dashboard_orders_till_date", { p_sc: params.p_sc })
+      if (rpcError) throw rpcError
+      return rows || []
+    },
+    enabled: !fieldOnly,
+    staleTime: 60 * 1000,
+    refetchOnWindowFocus: true,
+  })
+
   const persons = wholeTeam ? null : [currentUser?.fullName]
   const field = useQuery({
     queryKey: ["dashboardFieldSales", currentUser?.loginId, persons],
@@ -69,6 +83,8 @@ export function useDashboardMetrics() {
     scRows: sessionChecked ? data : undefined,
     isUpdating: isFetching,
     error: isFetching || !error ? null : error.message || "Failed to load the dashboard.",
+    tillDateRows: sessionChecked ? tillDate.data : undefined,
+    tillDateError: tillDate.isFetching || !tillDate.error ? null : tillDate.error.message || "Failed to load the orders till date.",
     wholeTeam,
     fieldOnly,
     fieldRows: sessionChecked ? field.data : undefined,
