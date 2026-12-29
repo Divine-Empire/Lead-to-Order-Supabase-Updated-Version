@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import { useState, useEffect, useContext, useCallback } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { SearchIcon, ArrowRightIcon, EyeIcon } from "../../components/Icons";
 import { AuthContext } from "../../App";
@@ -17,7 +17,6 @@ import { formatDateToDDMMYYYY } from "../../utils/formatDate";
 import {
   usePendingCallTracker,
   useHistoryCallTracker,
-  fetchCallTrackerFilterTypeCounts,
   fetchCallTrackerHistoryDateCounts,
   fetchCallTrackerDateFilterCounts,
   fetchCallTrackerScNameOptions,
@@ -37,6 +36,14 @@ function CallTracker() {
     getUsernamesToFilter = () => []
   } = authContext;
   const queryClient = useQueryClient();
+  // A click on a dashboard number opens /call-tracker?due=<date filter>&sc=<name>: the Pending tab with exactly
+  // those rows. The link leaves the filter and tab the user had saved untouched, and is dropped from the
+  // address as soon as they change a filter.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedDue = searchParams.get("due");
+  const dropLink = () => {
+    if (searchParams.size > 0) setSearchParams({}, { replace: true });
+  };
   const [searchTerm, setSearchTerm] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   // Fixed at 100 -- Pending/History each lazy-load a single capped page of
@@ -48,9 +55,10 @@ function CallTracker() {
   // those options need to span every pending row, not just the current page.
   const [pendingOptionsSource, setPendingOptionsSource] = useState([]);
   const [activeTab, setActiveTabState] = useState(() => {
-    return localStorage.getItem("callTrackerActiveTab") || "pending";
+    return linkedDue ? "pending" : localStorage.getItem("callTrackerActiveTab") || "pending";
   });
   const setActiveTab = (tabOrFn) => {
+    dropLink();
     setActiveTabState((prev) => {
       const nextTab = typeof tabOrFn === "function" ? tabOrFn(prev) : tabOrFn;
       if (typeof nextTab === "string") {
@@ -70,19 +78,22 @@ function CallTracker() {
   // Initialized from (and kept in sync with) a module-level store so the
   // selection survives navigating away and back -- see
   // dateFilterPersistence.js for why a plain useState isn't enough here.
-  const [dateFilter, setDateFilterState] = useState(getPersistedDateFilter);
+  const [dateFilter, setDateFilterState] = useState(() => (linkedDue ? [linkedDue] : getPersistedDateFilter()));
   const setDateFilter = (value) => {
+    dropLink();
     setDateFilterState(value);
     setPersistedDateFilter(value);
   };
-  const [scNameFilter,] = useState([]);
+  const [scNameFilter, setScNameFilterState] = useState(() => searchParams.getAll("sc"));
+  const setScNameFilter = (value) => {
+    dropLink();
+    setScNameFilterState(value);
+  };
   const [startDate,] = useState("");
   const [endDate,] = useState("");
-  const [, setUniqueScNames] = useState({
-    pending: [],
-    history: [],
-  });
-  const [, setFilterTypeCounts] = useState({ all: 0, first: 0, multi: 0 });
+  // Admins and HODs can pick an SC; an HOD only among the names they have access to.
+  const canPickSc = isAdmin() || Boolean(currentUser?.isHod);
+  const [scNames, setScNames] = useState([]);
   const [dateFilterCounts, setDateFilterCounts] = useState({ today: 0, overdue: 0, firstCallPending: 0, upcoming: 0 });
 
   // History no longer has an Edit column/modal -- editingRowId/editedData
@@ -117,35 +128,22 @@ function CallTracker() {
 
   const [visibleColumns, setVisibleColumns] = useState({
     timestamp: true,
-    callingCount: true,
-    enquiryCallingCount: true, // New column
-    noOfFollowUps: true, // Output column for total records in leads_tracker
-    lastFollowUpStatus: true,
     leadNo: true,
+    assignedTo: true,
     companyName: true,
     personName: true,
     phoneNumber: true,
+    customerSay: true,
     enquiryStatus: true,
-    receivedDate: true,
-    state: true,
-    projectName: true,
-    salesType: true,
-    productDate: true,
-    projectValue: true,
-    item1: true,
-    qty1: true,
-    item2: true,
-    qty2: true,
-    item3: true,
-    qty3: true,
-    item4: true,
-    qty4: true,
-    item5: true,
-    qty5: true,
     nextAction: true,
     callDate: true,
     callTime: true,
-    itemQty: true,
+    noOfFollowUps: true,
+    lastFollowUpStatus: true,
+    receivedDate: false,
+    state: false,
+    projectName: false,
+    salesType: false,
   });
   const [showColumnDropdown, setShowColumnDropdown] = useState(false);
 
@@ -187,84 +185,48 @@ function CallTracker() {
   const [pendingVisibleColumns, setPendingVisibleColumns] = useState({
     actions: true,
     leadId: true,
+    assignedTo: true,
+    nextCallDate: true,
     companyName: true,
     personName: true,
     phoneNumber: true,
     leadSource: true,
-    location: true,
-    customerSay: true,
-    enquiryStatus: true,
     lastFollowUpDate: true,
     noOfFollowUps: true,
     lastFollowUpStatus: true,
-    assignedTo: true,
+    customerSay: true,
     nextAction: true,
-    nextCallDate: true,
-    email: true,
-    state: false,
-    address: false,
-    personName1: false,
-    designation1: false,
-    phoneNumber1: false,
-    personName2: false,
-    designation2: false,
-    phoneNumber2: false,
-    personName3: false,
-    designation3: false,
-    phoneNumber3: false,
-    natureOfBusiness: false,
-    gst: false,
-    customerRegForm: false,
-    creditAccess: false,
-    creditDays: false,
-    creditLimit: false,
-    additionalNotes: false,
-    groupName: false,
     details: true,
+    location: false,
+    state: false,
+    gst: false,
+    address: false,
+    additionalNotes: false,
+    enquiryStatus: false,
   });
   const [showPendingColumnDropdown, setShowPendingColumnDropdown] = useState(false);
 
   const pendingColumnOptions = [
     { key: "actions", label: "Actions" },
     { key: "leadId", label: "Lead No." },
+    { key: "assignedTo", label: "SC" },
+    { key: "nextCallDate", label: "Next Call Date" },
     { key: "companyName", label: "Company Name" },
     { key: "personName", label: "Person Name" },
     { key: "phoneNumber", label: "Phone No." },
     { key: "leadSource", label: "Enquiry Source" },
-    { key: "location", label: "Location" },
-    { key: "customerSay", label: "Customer Say" },
-    { key: "enquiryStatus", label: "Enquiry Status" },
-    { key: "email", label: "Email Address" },
-    // Assigned To dropped "Handle Person" as a separate column -- both were
-    // always sourced from the same value (assigned_to), see mapPendingRow/
-    // mapHistoryRow -- and these 5 kept consecutive per request, so the
-    // follow-up history/next-step columns read together as one group.
-    { key: "assignedTo", label: "Assigned To" },
     { key: "lastFollowUpDate", label: "Last Follow Up Date" },
     { key: "noOfFollowUps", label: "No. of FollowUps" },
     { key: "lastFollowUpStatus", label: "Last FollowUp Status" },
+    { key: "customerSay", label: "Customer Say" },
     { key: "nextAction", label: "Next Action" },
-    { key: "nextCallDate", label: "Next Call Date" },
-    { key: "state", label: "State" },
-    { key: "address", label: "Address" },
-    { key: "personName1", label: "Person Name 1" },
-    { key: "designation1", label: "Designation 1" },
-    { key: "phoneNumber1", label: "Phone Number 1" },
-    { key: "personName2", label: "Person Name 2" },
-    { key: "designation2", label: "Designation 2" },
-    { key: "phoneNumber2", label: "Phone Number 2" },
-    { key: "personName3", label: "Person Name 3" },
-    { key: "designation3", label: "Designation 3" },
-    { key: "phoneNumber3", label: "Phone Number 3" },
-    { key: "natureOfBusiness", label: "Nature of Business" },
-    { key: "gst", label: "GST Number" },
-    { key: "customerRegForm", label: "Customer Registration Form" },
-    { key: "creditAccess", label: "Credit Access" },
-    { key: "creditDays", label: "Credit Days" },
-    { key: "creditLimit", label: "Credit Limit" },
-    { key: "additionalNotes", label: "Additional Notes" },
-    { key: "groupName", label: "Group Name" },
     { key: "details", label: "Details" },
+    { key: "location", label: "Location" },
+    { key: "state", label: "State" },
+    { key: "gst", label: "GST Number" },
+    { key: "address", label: "Address" },
+    { key: "additionalNotes", label: "Additional Notes" },
+    { key: "enquiryStatus", label: "Enquiry Status" },
   ];
 
   // Helper functions
@@ -313,21 +275,6 @@ function CallTracker() {
   };
 
   // Uses imported formatDateToDDMMYYYY from src/utils/formatDate
-
-  const formatItemQty = (itemQtyString) => {
-    if (!itemQtyString) return "";
-
-    try {
-      const items = JSON.parse(itemQtyString);
-      return items
-        .filter((item) => item.name && item.quantity && item.quantity !== "0")
-        .map((item) => `${item.name} : ${item.quantity}`)
-        .join(", ");
-    } catch (error) {
-      console.error("Error parsing item quantity:", error);
-      return itemQtyString;
-    }
-  };
 
   const convertDateToYYYYMMDD = (dateStr) => {
     if (!dateStr) return null;
@@ -483,7 +430,6 @@ function CallTracker() {
   });
 
   const mapPendingRow = (row) => ({
-    timestamp: row.created_at ? formatDateToDDMMYYYY(row.created_at) : "",
     id: row.record_id,
     leadId: row.display_no || "",
     companyName: row.company_name || "",
@@ -500,23 +446,13 @@ function CallTracker() {
     nextAction: row.next_action || "",
     priority: determinePriority(row.lead_source || ""),
     assignedTo: row.assigned_to || "",
-    Email_Address: row.email_address || "",
     State: row.state || "",
     Address: row.address || "",
-    NOB: row.nob || "",
     GST_Number: row.gst_number || "",
-    Customer_Registration_Form: row.customer_registration_form || "",
-    Credit_Access: row.credit_access || "",
-    Credit_Days: row.credit_days || "",
-    Credit_Limit: row.credit_limit || "",
     Additional_Notes: row.additional_notes || "",
     noOfFollowUps: row.no_of_follow_ups || 0,
     lastFollowUpStatus: row.last_follow_up_status || "",
     lastFollowUpDate: row.last_follow_up_date ? formatDateToDDMMYYYY(row.last_follow_up_date) : "",
-    // Pending tab never did expensive lookups for these -- kept as-is.
-    callingCount: "-",
-    enquiryCallingCount: "-",
-    companyCount: "-",
   });
 
   const mapHistoryRow = (row) => ({
@@ -534,7 +470,6 @@ function CallTracker() {
     enquiryState: row.enquiry_state || "",
     projectName: row.project_name || "",
     salesType: row.sales_type || "",
-    projectApproxValue: row.project_approximate_value || "",
     nextAction: row.next_action || "",
     nextCallDate: row.next_call_date ? formatDateToDDMMYYYY(row.next_call_date) : "",
     nextCallTime: row.next_call_time ? formatNextCallTime(row.next_call_time) : "",
@@ -543,8 +478,6 @@ function CallTracker() {
     delay: row.delay || "",
     plannedAt: row.planned_at ? formatDateToDDMMYYYY(row.planned_at) : "",
     companyCount: row.company_count || 0,
-    callingCount: row.calling_count || 0,
-    enquiryCallingCount: row.enquiry_calling_count || 0,
     noOfFollowUps: row.no_of_follow_ups || 0,
     lastFollowUpStatus: row.last_follow_up_status || "",
   });
@@ -599,26 +532,15 @@ function CallTracker() {
     );
   };
 
-  // Filter-dropdown option lists (SC name, company/person/phone) and the
-  // tab/filter-type/date badge counts -- lightweight count-only or
-  // narrow-column queries, independent of whatever's on the current page.
+  // Filter-dropdown options and the date badge counts -- lightweight
+  // count-only or narrow-column queries, independent of the current page.
   useEffect(() => {
-    fetchCallTrackerScNameOptions().then(setUniqueScNames);
-  }, [pendingQuery.data, historyQuery.data]);
+    if (canPickSc) fetchCallTrackerScNameOptions().then(setScNames);
+  }, [canPickSc]);
 
   useEffect(() => {
     fetchPendingFilterOptionsSource().then(setPendingOptionsSource);
   }, [pendingQuery.data]);
-
-  useEffect(() => {
-    fetchCallTrackerFilterTypeCounts({
-      activeTab,
-      scNameFilter,
-      isAdmin: isAdmin(),
-      usernamesToFilter,
-    }).then(setFilterTypeCounts);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, scNameFilter, currentUser]);
 
   useEffect(() => {
     if (activeTab !== "history") return;
@@ -682,39 +604,23 @@ function CallTracker() {
 
   const columnOptions = [
     { key: "timestamp", label: "Timestamp" },
-    { key: "callingCount", label: "Calling Count" },
-    { key: "enquiryCallingCount", label: "Enquiry Calling Count" }, // New column
-    { key: "noOfFollowUps", label: "No. of FollowUps" }, // New column
-    { key: "lastFollowUpStatus", label: "Last FollowUp Status" },
     { key: "leadNo", label: "Lead No." },
+    { key: "assignedTo", label: "SC" },
     { key: "companyName", label: "Company Name" },
     { key: "personName", label: "Person Name" },
     { key: "phoneNumber", label: "Phone Number" },
     { key: "customerSay", label: "Customer Say" },
-    { key: "status", label: "Status" },
     { key: "enquiryStatus", label: "Enquiry Status" },
+    { key: "nextAction", label: "Next Action" },
+    { key: "callDate", label: "Next Call Date" },
+    { key: "callTime", label: "Next Call Time" },
+    { key: "noOfFollowUps", label: "No. of FollowUps" },
+    { key: "lastFollowUpStatus", label: "Last FollowUp Status" },
     { key: "receivedDate", label: "Received Date" },
     { key: "state", label: "State" },
     { key: "projectName", label: "Project Name" },
     { key: "salesType", label: "Sales Type" },
-    { key: "productDate", label: "Product Date" },
-    { key: "projectValue", label: "Project Value" },
-    { key: "item1", label: "Item 1" },
-    { key: "qty1", label: "Qty 1" },
-    { key: "item2", label: "Item 2" },
-    { key: "qty2", label: "Qty 2" },
-    { key: "item3", label: "Item 3" },
-    { key: "qty3", label: "Qty 3" },
-    { key: "item4", label: "Item 4" },
-    { key: "qty4", label: "Qty 4" },
-    { key: "item5", label: "Item 5" },
-    { key: "qty5", label: "Qty 5" },
-    { key: "nextAction", label: "Next Action" },
-    { key: "callDate", label: "Call Date" },
-    { key: "callTime", label: "Call Time" },
-    { key: "itemQty", label: "Item/Qty" },
   ];
-
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -777,21 +683,6 @@ function CallTracker() {
             </button>
           </td>
         );
-      case "timestamp":
-        return (
-          <td key="timestamp" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="date"
-                value={convertDateToYYYYMMDD(editedData.timestamp) || ""}
-                onChange={(e) => handleFieldChange("timestamp", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.timestamp
-            )}
-          </td>
-        );
       case "leadId":
         return (
           <td key="leadId" className="px-3 sm:px-4 py-3 sm:py-4 text-sm font-semibold text-gray-900 whitespace-nowrap">
@@ -805,12 +696,6 @@ function CallTracker() {
             ) : (
               followUp.leadId
             )}
-          </td>
-        );
-      case "enquiryType":
-        return (
-          <td key="enquiryType" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.enquiryType}
           </td>
         );
       case "leadSource":
@@ -940,12 +825,6 @@ function CallTracker() {
             )}
           </td>
         );
-      case "receiverName":
-        return (
-          <td key="receiverName" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.receiverName || <span className="text-gray-300">—</span>}
-          </td>
-        );
       case "assignedTo": {
         const todayAssignment = todayAssignments.get(followUp.id);
         const calledToday = calledTodayIds.has(followUp.id);
@@ -1026,21 +905,6 @@ function CallTracker() {
             )}
           </td>
         );
-      case "email":
-        return (
-          <td key="email" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Email_Address || ""}
-                onChange={(e) => handleFieldChange("Email_Address", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Email_Address || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
       case "state":
         return (
           <td key="state" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
@@ -1053,156 +917,6 @@ function CallTracker() {
               />
             ) : (
               followUp.State || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
-      case "personName1":
-        return (
-          <td key="personName1" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Person_name_1 || ""}
-                onChange={(e) => handleFieldChange("Person_name_1", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Person_name_1 || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
-      case "designation1":
-        return (
-          <td key="designation1" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Designation_1 || ""}
-                onChange={(e) => handleFieldChange("Designation_1", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Designation_1 || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
-      case "phoneNumber1":
-        return (
-          <td key="phoneNumber1" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Phone_Number_1 || ""}
-                onChange={(e) => handleFieldChange("Phone_Number_1", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Phone_Number_1 || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
-      case "personName2":
-        return (
-          <td key="personName2" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Person_Name_2 || ""}
-                onChange={(e) => handleFieldChange("Person_Name_2", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Person_Name_2 || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
-      case "designation2":
-        return (
-          <td key="designation2" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Designation_2 || ""}
-                onChange={(e) => handleFieldChange("Designation_2", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Designation_2 || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
-      case "phoneNumber2":
-        return (
-          <td key="phoneNumber2" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Phone_Number_2 || ""}
-                onChange={(e) => handleFieldChange("Phone_Number_2", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Phone_Number_2 || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
-      case "personName3":
-        return (
-          <td key="personName3" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Person_Name_3 || ""}
-                onChange={(e) => handleFieldChange("Person_Name_3", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Person_Name_3 || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
-      case "designation3":
-        return (
-          <td key="designation3" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Designation_3 || ""}
-                onChange={(e) => handleFieldChange("Designation_3", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Designation_3 || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
-      case "phoneNumber3":
-        return (
-          <td key="phoneNumber3" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Phone_Number_3 || ""}
-                onChange={(e) => handleFieldChange("Phone_Number_3", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Phone_Number_3 || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
-      case "natureOfBusiness":
-        return (
-          <td key="natureOfBusiness" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.NOB || ""}
-                onChange={(e) => handleFieldChange("NOB", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.NOB || <span className="text-gray-300">—</span>
             )}
           </td>
         );
@@ -1233,72 +947,6 @@ function CallTracker() {
               />
             ) : (
               <div className="max-w-[200px] whitespace-normal break-words">{followUp.Additional_Notes}</div>
-            )}
-          </td>
-        );
-      case "groupName":
-        return (
-          <td key="groupName" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.groupName || <span className="text-gray-300">—</span>}
-          </td>
-        );
-      case "customerRegForm":
-        return (
-          <td key="customerRegForm" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Customer_Registration_Form || ""}
-                onChange={(e) => handleFieldChange("Customer_Registration_Form", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Customer_Registration_Form || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
-      case "creditAccess":
-        return (
-          <td key="creditAccess" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Credit_Access || ""}
-                onChange={(e) => handleFieldChange("Credit_Access", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Credit_Access || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
-      case "creditDays":
-        return (
-          <td key="creditDays" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Credit_Days || ""}
-                onChange={(e) => handleFieldChange("Credit_Days", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Credit_Days || <span className="text-gray-300">—</span>
-            )}
-          </td>
-        );
-      case "creditLimit":
-        return (
-          <td key="creditLimit" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {editingRowId === index ? (
-              <input
-                type="text"
-                value={editedData.Credit_Limit || ""}
-                onChange={(e) => handleFieldChange("Credit_Limit", e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm w-full focus:outline-none focus:ring-1 focus:ring-primary bg-white"
-              />
-            ) : (
-              followUp.Credit_Limit || <span className="text-gray-300">—</span>
             )}
           </td>
         );
@@ -1341,12 +989,6 @@ function CallTracker() {
             {followUp.phoneNumber || <span className="text-gray-300">—</span>}
           </td>
         );
-      case "nextCallDate":
-        return (
-          <td key="nextCallDate" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.nextCallDate || <span className="text-gray-300">—</span>}
-          </td>
-        );
       case "customerSay":
         return (
           <td key="customerSay" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500">
@@ -1375,18 +1017,6 @@ function CallTracker() {
         return (
           <td key="timestamp" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
             {followUp.timestamp}
-          </td>
-        );
-      case "callingCount":
-        return (
-          <td key="callingCount" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.companyCount}
-          </td>
-        );
-      case "enquiryCallingCount":
-        return (
-          <td key="enquiryCallingCount" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.enquiryCallingCount}
           </td>
         );
       case "lastFollowUpStatus":
@@ -1425,76 +1055,10 @@ function CallTracker() {
             {followUp.salesType || <span className="text-gray-300">—</span>}
           </td>
         );
-      case "productDate":
+      case "assignedTo":
         return (
-          <td key="productDate" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.requiredProductDate || <span className="text-gray-300">—</span>}
-          </td>
-        );
-      case "projectValue":
-        return (
-          <td key="projectValue" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.projectApproxValue || <span className="text-gray-300">—</span>}
-          </td>
-        );
-      case "item1":
-        return (
-          <td key="item1" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.itemName1 || <span className="text-gray-300">—</span>}
-          </td>
-        );
-      case "qty1":
-        return (
-          <td key="qty1" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.quantity1 || <span className="text-gray-300">—</span>}
-          </td>
-        );
-      case "item2":
-        return (
-          <td key="item2" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.itemName2 || <span className="text-gray-300">—</span>}
-          </td>
-        );
-      case "qty2":
-        return (
-          <td key="qty2" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.quantity2 || <span className="text-gray-300">—</span>}
-          </td>
-        );
-      case "item3":
-        return (
-          <td key="item3" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.itemName3 || <span className="text-gray-300">—</span>}
-          </td>
-        );
-      case "qty3":
-        return (
-          <td key="qty3" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.quantity3 || <span className="text-gray-300">—</span>}
-          </td>
-        );
-      case "item4":
-        return (
-          <td key="item4" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.itemName4 || <span className="text-gray-300">—</span>}
-          </td>
-        );
-      case "qty4":
-        return (
-          <td key="qty4" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.quantity4 || <span className="text-gray-300">—</span>}
-          </td>
-        );
-      case "item5":
-        return (
-          <td key="item5" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.itemName5 || <span className="text-gray-300">—</span>}
-          </td>
-        );
-      case "qty5":
-        return (
-          <td key="qty5" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {followUp.quantity5 || <span className="text-gray-300">—</span>}
+          <td key="assignedTo" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
+            {followUp.assignedTo || <span className="text-gray-300">—</span>}
           </td>
         );
       case "callDate":
@@ -1507,12 +1071,6 @@ function CallTracker() {
         return (
           <td key="callTime" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
             {followUp.nextCallTime || <span className="text-gray-300">—</span>}
-          </td>
-        );
-      case "itemQty":
-        return (
-          <td key="itemQty" className="px-3 sm:px-4 py-3 sm:py-4 text-sm text-gray-500 whitespace-nowrap">
-            {formatItemQty(followUp.itemQty) || <span className="text-gray-300">—</span>}
           </td>
         );
       default:
@@ -1610,11 +1168,20 @@ function CallTracker() {
             </div>
           </div>
 
-          <div className="bg-gray-50 p-3 rounded-lg">
-            <p className="text-xs text-gray-500 mb-1">Call Date</p>
-            <p className="text-sm font-medium text-gray-900">
-              {followUp.timestamp}
-            </p>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="bg-gray-50 p-3 rounded-lg">
+              <p className="text-xs text-gray-500 mb-1">SC</p>
+              <p className="text-sm font-medium text-gray-900">
+                {followUp.assignedTo}
+              </p>
+            </div>
+
+            <div className="bg-gray-50 p-3 rounded-lg">
+              <p className="text-xs text-gray-500 mb-1">Next Call Date</p>
+              <p className="text-sm font-medium text-gray-900">
+                {followUp.nextCallDate || "—"}
+              </p>
+            </div>
           </div>
 
           {followUp.customerSay && (
@@ -1642,25 +1209,6 @@ function CallTracker() {
             </div>
           )}
 
-          {isAdmin() && (
-            <div className="bg-gray-50 p-3 rounded-lg">
-              <p className="text-xs text-gray-500 mb-1">Assigned To</p>
-              <p className="text-sm font-medium text-gray-950">
-                {followUp.assignedTo}
-              </p>
-            </div>
-          )}
-
-          {followUp.itemQty && (
-            <div className="bg-primary/5 p-3 rounded-lg border border-primary/10">
-              <p className="text-xs text-primary font-medium mb-1">
-                Items
-              </p>
-              <p className="text-sm font-medium text-gray-900">
-                {formatItemQty(followUp.itemQty)}
-              </p>
-            </div>
-          )}
         </div>
 
         {/* Action Section */}
@@ -1797,16 +1345,12 @@ function CallTracker() {
             </div>
           )}
 
-          {followUp.itemQty && (
-            <div className="bg-primary/5 p-3 rounded-lg border border-primary/10">
-              <p className="text-xs text-primary font-medium mb-1">
-                Items
-              </p>
-              <p className="text-sm font-medium text-gray-900">
-                {formatItemQty(followUp.itemQty)}
-              </p>
-            </div>
-          )}
+          <div className="bg-gray-50 p-3 rounded-lg">
+            <p className="text-xs text-gray-500 mb-1">SC</p>
+            <p className="text-sm font-medium text-gray-900">
+              {followUp.assignedTo}
+            </p>
+          </div>
         </div>
       </div>
     );
@@ -1865,6 +1409,9 @@ function CallTracker() {
         // wrong state, showing e.g. "Older Calls (0)" no matter how many
         // actually matched. Pick the tab-correct counts object here instead.
         dateFilterCounts={activeTab === "history" ? historyCounts : { ...dateFilterCounts, assignedToday: todayAssignments.size }}
+        scNames={canPickSc ? scNames.filter((name) => isAdmin() || usernamesToFilter.includes(name)) : []}
+        scNameFilter={scNameFilter}
+        setScNameFilter={setScNameFilter}
         filterType={filterType}
         setFilterType={setFilterType}
         showColumnDropdown={showColumnDropdown}

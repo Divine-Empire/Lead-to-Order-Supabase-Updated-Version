@@ -9,6 +9,7 @@ const CallTrackerFilter = ({
   searchTerm, setSearchTerm,
   dateFilter, setDateFilter,
   dateFilterCounts,
+  scNames, scNameFilter, setScNameFilter,
   filterType, setFilterType,
   showColumnDropdown, setShowColumnDropdown,
   visibleColumns, handleSelectAll, handleColumnToggle, columnOptions,
@@ -32,14 +33,18 @@ const CallTrackerFilter = ({
     { value: "lost", label: "Lost", count: pendingFollowUps.filter(f => f.enquiryStatus === "not-interested").length }
   ];
 
+  const scOptions = scNames.map((name) => ({ value: name, label: name }));
+
   const chips = [
     ...(searchTerm ? [{ key: "search", label: `Search: ${searchTerm}`, onRemove: () => setSearchTerm("") }] : []),
     ...chipsForValues("Date", dateFilter, dateOptions, setDateFilter),
+    ...chipsForValues("SC", scNameFilter, scOptions, setScNameFilter),
     ...(activeTab === "history" ? chipsForValues("Type", filterType, typeOptions, setFilterType) : []),
   ];
 
   const clearAll = () => {
     setDateFilter([])
+    setScNameFilter([])
     setFilterType([])
     setSearchTerm("")
   };
@@ -73,6 +78,19 @@ const CallTrackerFilter = ({
             className="dropdown-container"
           />
         </div>
+
+        {scNames.length > 0 && (
+          <div className="z-[125] min-w-[150px] flex-1 sm:max-w-[220px]">
+            <SearchableDropdown
+              isMulti={true}
+              value={scNameFilter}
+              onChange={setScNameFilter}
+              options={scOptions}
+              placeholder="All SCs"
+              className="dropdown-container"
+            />
+          </div>
+        )}
 
         {activeTab === "history" && (
           <div className="z-[120] min-w-[150px] flex-1 sm:max-w-[220px]">

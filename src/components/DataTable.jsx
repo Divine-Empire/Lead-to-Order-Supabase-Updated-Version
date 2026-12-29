@@ -46,7 +46,7 @@ const DataTable = ({
   return (
     <div className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded-lg border border-brand-200 bg-card shadow-sm">
       {/* Mobile Card View (Hidden on Desktop) */}
-      <div className="relative md:hidden grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 overflow-y-auto flex-1 bg-secondary/50 scrollbar-hide content-start">
+      <div className="relative md:hidden grid auto-rows-max grid-cols-1 sm:grid-cols-2 gap-3 p-3 overflow-y-auto flex-1 bg-secondary/50 scrollbar-hide content-start">
         {loading && <TableLoading solid={data.length === 0} />}
         {data.length > 0 && (
           data.map((item, index) => renderCard(item, index))

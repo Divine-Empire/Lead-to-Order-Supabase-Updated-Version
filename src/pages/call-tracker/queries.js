@@ -11,7 +11,12 @@ export function getLocalTodayStr() {
   return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
 }
 
-// Shared by both tabs: search + SC-name scoping.
+// A called lead that is still open but has no next call date counts as overdue, as on the dashboard
+// (lto_dashboard_sc_metrics) -- otherwise it would show under no date filter at all.
+const overdueClause = (todayStr) => `next_call_date.lt.${todayStr},next_call_date.is.null`;
+
+// Shared by both tabs: search + SC-name scoping. The SC filter only narrows: a non-admin always stays
+// inside their own names, also when the names come from a link.
 function applyCommonFilters(query, { searchTerm, scNameFilter, isAdmin, usernamesToFilter }) {
   let q = query;
   if (searchTerm) {
@@ -19,7 +24,8 @@ function applyCommonFilters(query, { searchTerm, scNameFilter, isAdmin, username
   }
   if (!isAdmin && usernamesToFilter && usernamesToFilter.length > 0) {
     q = q.in("assigned_to", usernamesToFilter);
-  } else if (isAdmin && scNameFilter && scNameFilter.length > 0) {
+  }
+  if (scNameFilter && scNameFilter.length > 0) {
     q = q.in("assigned_to", scNameFilter);
   }
   return q;
@@ -77,7 +83,7 @@ export function usePendingCallTracker({
         const todayStr = getLocalTodayStr();
         const clauses = [];
         if (dateFilter.includes("today")) clauses.push(`and(pending_group.eq.existing,next_call_date.eq.${todayStr})`);
-        if (dateFilter.includes("overdue")) clauses.push(`and(pending_group.eq.existing,next_call_date.lt.${todayStr})`);
+        if (dateFilter.includes("overdue")) clauses.push(`and(pending_group.eq.existing,or(${overdueClause(todayStr)}))`);
         if (dateFilter.includes("first-call-pending")) clauses.push(`pending_group.eq.new`);
         if (dateFilter.includes("upcoming")) clauses.push(`and(pending_group.eq.existing,next_call_date.gt.${todayStr})`);
         // "Assigned Today" isn't a column on the view -- it comes from the
@@ -176,43 +182,6 @@ export function useHistoryCallTracker({
   });
 }
 
-// Lightweight count-only queries for the tab/filter badge numbers, so those
-// don't require pulling every row into memory just to count them.
-export async function fetchCallTrackerFilterTypeCounts({ activeTab, scNameFilter, isAdmin, usernamesToFilter }) {
-  try {
-    if (activeTab === "pending") {
-      let q = supabase.from("call_tracker_pending_view").select("*", { count: "exact", head: true });
-      if (!isAdmin && usernamesToFilter && usernamesToFilter.length > 0) {
-        q = q.in("assigned_to", usernamesToFilter);
-      } else if (isAdmin && scNameFilter && scNameFilter.length > 0) {
-        q = q.in("assigned_to", scNameFilter);
-      }
-      const { count } = await q;
-      return { all: count || 0, first: count || 0, multi: count || 0 };
-    }
-
-    const base = () => {
-      let q = supabase.from("call_tracker_history_view").select("*", { count: "exact", head: true });
-      if (!isAdmin && usernamesToFilter && usernamesToFilter.length > 0) {
-        q = q.in("assigned_to", usernamesToFilter);
-      } else if (isAdmin && scNameFilter && scNameFilter.length > 0) {
-        q = q.in("assigned_to", scNameFilter);
-      }
-      return q;
-    };
-
-    const [allRes, firstRes, multiRes] = await Promise.all([
-      base(),
-      base().or('status.is.null,status.eq."",status.eq."New"'),
-      base().ilike("status", "%expected%"),
-    ]);
-    return { all: allRes.count || 0, first: firstRes.count || 0, multi: multiRes.count || 0 };
-  } catch (error) {
-    console.error("Error fetching call tracker filter type counts:", error);
-    return { all: 0, first: 0, multi: 0 };
-  }
-}
-
 // Today/overdue/first-call-pending/upcoming badge counts for the Pending
 // tab's date filter -- scoped by the same search/SC-name filters currently
 // applied, matching what the old client-side count (derived from the
@@ -234,7 +203,7 @@ export async function fetchCallTrackerDateFilterCounts({ searchTerm, scNameFilte
 
     const [todayRes, overdueRes, firstCallPendingRes, upcomingRes] = await Promise.all([
       base().eq("pending_group", "existing").eq("next_call_date", todayStr),
-      base().eq("pending_group", "existing").lt("next_call_date", todayStr),
+      base().eq("pending_group", "existing").or(overdueClause(todayStr)),
       base().eq("pending_group", "new"),
       base().eq("pending_group", "existing").gt("next_call_date", todayStr),
     ]);
@@ -254,15 +223,10 @@ export async function fetchCallTrackerHistoryDateCounts({ scNameFilter, isAdmin,
   try {
     const todayStr = getLocalTodayStr();
 
-    const base = () => {
-      let q = supabase.from("call_tracker_history_view").select("*", { count: "exact", head: true });
-      if (!isAdmin && usernamesToFilter && usernamesToFilter.length > 0) {
-        q = q.in("assigned_to", usernamesToFilter);
-      } else if (isAdmin && scNameFilter && scNameFilter.length > 0) {
-        q = q.in("assigned_to", scNameFilter);
-      }
-      return q;
-    };
+    const base = () => applyCommonFilters(
+      supabase.from("call_tracker_history_view").select("*", { count: "exact", head: true }),
+      { scNameFilter, isAdmin, usernamesToFilter }
+    );
 
     const [todayRes, olderRes] = await Promise.all([
       base().gte("created_at", todayStr),
@@ -275,21 +239,28 @@ export async function fetchCallTrackerHistoryDateCounts({ scNameFilter, isAdmin,
   }
 }
 
-// Lightweight distinct-value fetches for filter dropdowns -- separate from
-// the paginated row data, so the dropdown options don't depend on what
-// happens to be on the current page.
+// Names for the SC filter, from the data of both tabs. Read in chunks: the API returns at most 1000 rows.
 export async function fetchCallTrackerScNameOptions() {
+  const step = 1000;
+  const namesOf = async (view) => {
+    const names = [];
+    for (let from = 0; ; from += step) {
+      const { data, error } = await supabase
+        .from(view)
+        .select("assigned_to")
+        .order("assigned_to")
+        .range(from, from + step - 1);
+      if (error) throw error;
+      data.forEach((r) => names.push(r.assigned_to));
+      if (data.length < step) return names;
+    }
+  };
   try {
-    const [{ data: pendingRows }, { data: historyRows }] = await Promise.all([
-      supabase.from("call_tracker_pending_view").select("assigned_to"),
-      supabase.from("call_tracker_history_view").select("assigned_to"),
-    ]);
-    const pending = Array.from(new Set((pendingRows || []).map((r) => r.assigned_to).filter(Boolean))).sort();
-    const history = Array.from(new Set((historyRows || []).map((r) => r.assigned_to).filter(Boolean))).sort();
-    return { pending, history };
+    const names = await Promise.all(["call_tracker_pending_view", "call_tracker_history_view"].map(namesOf));
+    return [...new Set(names.flat().filter(Boolean))].sort();
   } catch (error) {
     console.error("Error fetching SC name options:", error);
-    return { pending: [], history: [] };
+    return [];
   }
 }
 
