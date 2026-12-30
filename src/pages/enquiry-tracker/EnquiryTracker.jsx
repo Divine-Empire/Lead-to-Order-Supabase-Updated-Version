@@ -34,22 +34,24 @@ import { fetchAllRows as fetchAllRowsPaged } from "../../utils/fetchAllRows";
 import { fetchMasterByName, masterNameTaken, masterChangesFromEdit, applyMasterChanges, describeMasterChanges } from "../../utils/clientMasterEdit";
 import { usePersistedFilter } from "./filterPersistence";
 
-// Pending tab: the default columns first, then those hidden by default. Columns that no open record can fill
+// Pending tab: the default columns first (the same in both tabs), then those hidden by default. Columns that no open record can fill
 // (order, acceptance, lost reason, ...) are only in the History tab below.
 const columnsConfig = [
   { key: "timestamp", label: "Timestamp" },
-  { key: "leadId", label: "Lead No." },
-  { key: "assignedTo", label: "SC" },
-  { key: "nextCallDate", label: "Next Follow-Up Date" },
+  { key: "leadId", label: "Enquiry-No" },
   { key: "companyName", label: "Company Name" },
   { key: "salespersonName", label: "Person Name" },
   { key: "phoneNumber", label: "Phone Number" },
   { key: "leadSource", label: "Enquiry Source" },
   { key: "currentStage", label: "Current Stage" },
+  { key: "quotationNumber", label: "Quotation Number" },
+  { key: "quotationUpload", label: "Quotation Copy" },
+  { key: "valueWithoutTax", label: "Basic Value" },
   { key: "lastFollowUpDate", label: "Last Follow-Up Date" },
   { key: "customerFeedback", label: "Customer Feedback" },
-  { key: "valueWithoutTax", label: "Quotation Value Without Tax" },
-  { key: "quotationUpload", label: "Quotation Copy" },
+  { key: "nextCallDate", label: "Next Follow-Up Date" },
+  { key: "assignedTo", label: "SC" },
+  { key: "quotationSentDate", label: "Quotation Sent Date" },
   { key: "billingAddress", label: "Address" },
   { key: "callingDate", label: "Calling Date" },
   { key: "itemQty", label: "Item-Details" },
@@ -65,7 +67,6 @@ const columnsConfig = [
   { key: "enquiryStatus", label: "Enquiry Status" },
   { key: "sendQuotationNo", label: "Send Quotation No." },
   { key: "quotationSharedBy", label: "Quotation Shared By" },
-  { key: "quotationNumber", label: "Quotation Number" },
   { key: "valueWithTax", label: "Quotation Value With Tax" },
   { key: "quotationRemarks", label: "Quotation Remarks" },
   { key: "nextCallTime", label: "Next Follow Uptime" },
@@ -76,15 +77,11 @@ const columnsConfig = [
   { key: "productImage", label: "Send Product Image" },
   { key: "conveyedForRegistration", label: "Conveyed For Registration Form" },
 ];
-// Visible by default: every column up to and including `last`.
-const visibleUpTo = (config, last) => {
-  const end = config.findIndex((c) => c.key === last);
-  return Object.fromEntries(config.map((c, i) => [c.key, i <= end]));
-};
+const DEFAULT_COLUMNS = columnsConfig.slice(0, columnsConfig.findIndex((c) => c.key === "nextCallDate") + 1);
+const defaultVisible = (config) => Object.fromEntries(config.map((c) => [c.key, DEFAULT_COLUMNS.includes(c)]));
 
-const HISTORY_FIRST = ["timestamp", "leadId", "assignedTo", "companyName", "currentStage", "callingDate", "quotationNumber", "valueWithTax", "valueWithoutTax", "quotationUpload"];
 const historyColumnsConfig = [
-  ...HISTORY_FIRST.map((key) => columnsConfig.find((c) => c.key === key)),
+  ...DEFAULT_COLUMNS,
   { key: "acceptanceVia", label: "Acceptance Via" },
   { key: "acceptanceFile", label: "Acceptance File" },
   { key: "orderStatus", label: "Order Received Status" },
@@ -95,8 +92,24 @@ const historyColumnsConfig = [
   { key: "destination", label: "Destination" },
   { key: "poNumber", label: "PO Number" },
   // these two are filled for open records only
-  ...columnsConfig.filter((c) => ![...HISTORY_FIRST, "billingAddress", "lastFollowUpDate"].includes(c.key)),
+  ...columnsConfig.filter((c) => !DEFAULT_COLUMNS.includes(c) && !["billingAddress", "quotationSentDate"].includes(c.key)),
 ];
+
+// Cut to one line; a click shows the full name on as many lines as it needs, the next click cuts it again.
+function CompanyNameCell({ name }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={() => setExpanded((open) => !open)}
+      aria-expanded={expanded}
+      className="flex items-center max-w-[220px] text-left cursor-pointer"
+    >
+      <BuildingIcon className="h-4 w-4 mr-2 text-slate-400 shrink-0" />
+      <span className={expanded ? "whitespace-normal break-words min-w-0" : "truncate"}>{name}</span>
+    </button>
+  );
+}
 
 function EnquiryTracker() {
   const location = useLocation();
@@ -152,7 +165,7 @@ function EnquiryTracker() {
     dropLink();
     saveScNameFilter(value);
   };
-  // Value filter over "Quotation Value Without Tax": "" (all) | "gte100000" | "lt100000"
+  // Value filter over "Basic Value": "" (all) | "gte100000" | "lt100000"
   const [valueFilter, setValueFilter] = usePersistedFilter("value", linkedDue && "");
   const [currentStageFilter, setCurrentStageFilter] = usePersistedFilter("stage", linkedDue && []);
   // Item filter: selected item names (any-of); matched against the views'
@@ -606,11 +619,11 @@ function EnquiryTracker() {
   // handleQuotationFileClick / regenerateQuotationPdf.js.
   const [regeneratingQuotationNo, setRegeneratingQuotationNo] = useState(null);
 
-  const [visibleColumns, setVisibleColumns] = useState(() => visibleUpTo(historyColumnsConfig, "acceptanceFile"));
+  const [visibleColumns, setVisibleColumns] = useState(() => defaultVisible(historyColumnsConfig));
   const [showColumnDropdown, setShowColumnDropdown] = useState(false);
 
   // Pending tab column visibility state
-  const [visiblePendingColumns, setVisiblePendingColumns] = useState(() => visibleUpTo(columnsConfig, "quotationUpload"));
+  const [visiblePendingColumns, setVisiblePendingColumns] = useState(() => defaultVisible(columnsConfig));
   const [, setShowPendingColumnDropdown] = useState(false);
 
 
@@ -1699,9 +1712,8 @@ const handleSaveClick = async () => {
       customerFeedback: row.customer_feedback || "",
       customerSay: row.customer_feedback || "",
       nextCallDate: row.next_call_date ? formatDateToDDMMYYYY(row.next_call_date) : "",
-      // Created_at of this lead/enquiry's newest tracker row -- when the
-      // last follow-up/stage submission actually happened -- see
-      // attachMergedTrackerFields's last_follow_up_at overlay in queries.js.
+      // both from attachMergedTrackerFields in queries.js
+      quotationSentDate: row.quotation_sent_at ? formatDateToDDMMYYYY(row.quotation_sent_at) : "",
       lastFollowUpDate: row.last_follow_up_at ? formatDateToDDMMYYYY(row.last_follow_up_at) : "",
       // Billing Address, collected at creation time (see
       // attachBillingAddress's billing_address overlay in queries.js) --
@@ -1778,6 +1790,8 @@ const handleSaveClick = async () => {
     leadSource: row.lead_source || "",
     currentStage: row.current_stage || "",
     callingDate: row.calling_days || formatDateToDDMMYYYY(row.created_at) || "",
+    // each row is one entry; as in Pending, a quotation entry is not a follow-up
+    lastFollowUpDate: ["order-expected", "order-status"].includes(row.current_stage) ? formatDateToDDMMYYYY(row.created_at) : "",
     totalQty: row.total_qty || "",
     shippingAddress: row.shipping_address || "",
     enquiryReceiverName: row.enquiry_receiver_name || "",
@@ -2106,17 +2120,14 @@ const handleSaveClick = async () => {
 
       const val = resolveCellValue(tracker, opt);
 
-      let cellContent = val !== undefined && val !== null ? String(val) : "—";
+      let cellContent = String(val).trim() || "—";
 
       // Editing now happens exclusively in the Pending-tab Edit modal (see
       // renderPendingRow's Edit button / the ModalForm near the bottom of
       // this component) -- these cells are always display-only.
       if (opt.key === "companyName") {
         cellContent = (
-          <div className="flex items-center">
-            <BuildingIcon className="h-4 w-4 mr-2 text-slate-400 shrink-0" />
-            <span className="truncate">{val || "—"}</span>
-          </div>
+          <CompanyNameCell name={val || "—"} />
         );
       } else if (opt.key === "leadSource" || opt.key === "enquiryStatus") {
         cellContent = val && val !== "—" ? (

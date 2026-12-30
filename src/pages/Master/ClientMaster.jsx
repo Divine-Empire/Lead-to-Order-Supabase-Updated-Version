@@ -6,6 +6,7 @@ import StatusTabs from "../../components/StatusTabs";
 import { FilterSearch, filterControlClass } from "../../components/FilterBar";
 import DataTable from "../../components/DataTable";
 import supabase from "../../utils/supabase";
+import { fetchAllRows } from "../../utils/fetchAllRows";
 import ModalForm from "../../components/ModalForm";
 import GroupCombobox from "../../components/GroupCombobox";
 import ClientContactsEditor from "./ClientContactsEditor";
@@ -20,9 +21,8 @@ import { generateAndAssignClientCode } from "./ClientCodeGen";
 import ClientImportDialog from "./ClientImportDialog";
 
 // Read-only list view (Database/65_*.sql): every lto_client_master column the page
-// shows plus the primary contact, WITHOUT the expensive has_open_work / has_any_work
-// of lto_client_master_with_status (never read here). Tab counts query the real
-// table directly (all their filters are table columns). Every write targets
+// shows plus the primary contact. OTP, Service-Support and Inbound read it too.
+// Tab counts query the real table directly (all their filters are table columns). Every write targets
 // TABLES.CLIENT_MASTER; views aren't writable here.
 const CLIENT_MASTER_READ_VIEW = "lto_client_master_list";
 
@@ -181,13 +181,14 @@ function ClientMaster() {
   }, []);
 
   // Company Group dropdown options: loaded the first time the Add/Edit modal opens
-  // (not on every page load), from the distinct-groups view -- one small request.
+  // (not on every page load).
   const groupOptionsLoadedRef = useRef(false);
   const loadGroupOptions = async () => {
     if (groupOptionsLoadedRef.current) return;
     groupOptionsLoadedRef.current = true;
     try {
-      const { data: rows, error } = await supabase.from("lto_client_group_names").select("company_group_name").limit(5000);
+      const { data: rows, error } = await fetchAllRows(
+        () => supabase.from(TABLES.CLIENT_MASTER).select("company_group_name").neq("company_group_name", "").order("uuid"), 4);
       if (error) throw error;
       const seen = new Map();
       (rows || []).forEach((r) => {
