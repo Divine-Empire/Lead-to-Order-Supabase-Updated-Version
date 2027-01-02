@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { PlusIcon, TrashIcon } from "../../components/Icons";
 import Select from "react-select";
+import DecimalInput from "../../components/DecimalInput";
 import ItemSearchMenu from "../../components/ItemSearchMenu";
 import { rateForNob } from "../../utils/itemSearch";
 
@@ -173,21 +174,8 @@ const ItemsTable = ({
   // Calculate taxable amount - this is subtotal (which already has flat discount applied to items)
   const taxableAmount = Math.max(0, quotationData.subtotal || 0);
 
-  // CSS to remove up-down buttons from number inputs
-  const spinnerCSS = `
-    .no-spinner::-webkit-outer-spin-button,
-    .no-spinner::-webkit-inner-spin-button {
-      -webkit-appearance: none;
-      margin: 0;
-    }
-    .no-spinner {
-      -moz-appearance: textfield;
-    }
-  `;
-
   return (
     <div className="p-4 bg-white rounded-lg border shadow-sm">
-      <style>{spinnerCSS}</style>
       <div className="space-y-4">
         <div className="flex justify-between items-center">
           <h3 className="text-lg font-medium">Items</h3>
@@ -262,6 +250,12 @@ const ItemsTable = ({
             </button>
           </div>
         </div>
+
+        {hideDescription && quotationData.items.some((item) => (item.description || "").trim()) && (
+          <p role="status" className="text-sm font-medium text-[#B45309]">
+            Description is hidden, so it will not appear in the saved PDF. Turn it on in Hide/Show Fields to include it.
+          </p>
+        )}
 
         <div
           className="overflow-x-auto relative"
@@ -434,17 +428,7 @@ const ItemsTable = ({
                     {!hideDescription && (
                       <td className="px-4 py-2">
                         <div 
-                          className="relative min-w-[200px]"
-                          style={{
-                            width: `${Math.max(
-                              200,
-                              (item.description || "").length * 8
-                            )}px`,
-                            maxWidth: `${Math.max(
-                              200,
-                              (item.description || "").length * 8
-                            )}px`
-                          }}
+                          className="w-80"
                         >
                           <textarea
                             value={item.description || ""}
@@ -456,14 +440,7 @@ const ItemsTable = ({
                               )
                             }
                             className="p-1 w-full rounded-md border border-gray-300"
-                            style={{
-                              height: "auto",
-                              minHeight: "32px",
-                              maxWidth: `${Math.max(
-                                200,
-                                (item.description || "").length * 8
-                              )}px`
-                            }}
+                            rows={3}
                             placeholder="Enter description"
                             disabled={isLoading}
                           />
@@ -490,25 +467,10 @@ const ItemsTable = ({
 
                     {!hideQty && (
                       <td className="px-4 py-2">
-                        <input
-                          type="number"
-                          value={item.qty || ""}
-                          onChange={(e) =>
-                            handleItemChange(
-                              item.id,
-                              "qty",
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
-                          className="p-1 w-16 rounded-md border border-gray-300 no-spinner"
-                          placeholder=""
-                          onWheel={(e) => e.target.blur()}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                              e.preventDefault();
-                            }
-                          }}
-                          min="0"
+                        <DecimalInput
+                          value={item.qty}
+                          onChange={(value) => handleItemChange(item.id, "qty", value)}
+                          className="p-1 w-16 rounded-md border border-gray-300"
                           required
                           disabled={isLoading}
                         />
@@ -543,26 +505,11 @@ const ItemsTable = ({
 
                     {!hideRate && (
                       <td className="px-4 py-2">
-                        <input
-                          type="number"
-                          value={item.rate || ""}
-                          onChange={(e) =>
-                            handleItemChange(
-                              item.id,
-                              "rate",
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
-                          className="p-1 w-24 rounded-md border border-gray-300 no-spinner"
+                        <DecimalInput
+                          value={item.rate}
+                          onChange={(value) => handleItemChange(item.id, "rate", value)}
+                          className="p-1 w-24 rounded-md border border-gray-300"
                           placeholder="0.00"
-                          onWheel={(e) => e.target.blur()}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                              e.preventDefault();
-                            }
-                          }}
-                          step="0.01"
-                          min="0"
                           disabled={isLoading}
                           required
                         />
@@ -571,27 +518,11 @@ const ItemsTable = ({
 
                     {!hideDisc && (
                       <td className="px-4 py-2">
-                        <input
-                          type="number"
-                          value={item.discount || ""}
-                          onChange={(e) =>
-                            handleItemChange(
-                              item.id,
-                              "discount",
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
-                          className="p-1 w-20 rounded-md border border-gray-300 no-spinner"
-                          placeholder=""
-                          onWheel={(e) => e.target.blur()}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                              e.preventDefault();
-                            }
-                          }}
-                          step="0.01"
-                          min="0"
-                          max="100"
+                        <DecimalInput
+                          max={100}
+                          value={item.discount}
+                          onChange={(value) => handleItemChange(item.id, "discount", value)}
+                          className="p-1 w-20 rounded-md border border-gray-300"
                           disabled={isLoading}
                         />
                       </td>
@@ -599,26 +530,10 @@ const ItemsTable = ({
 
                     {!hideFlatDisc && (
                       <td className="px-4 py-2">
-                        <input
-                          type="number"
-                          value={item.flatDiscount || ""}
-                          onChange={(e) =>
-                            handleItemChange(
-                              item.id,
-                              "flatDiscount",
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
-                          className="p-1 w-16 rounded-md border border-gray-300 no-spinner"
-                          placeholder=""
-                          onWheel={(e) => e.target.blur()}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                              e.preventDefault();
-                            }
-                          }}
-                          step="0.01"
-                          min="0"
+                        <DecimalInput
+                          value={item.flatDiscount}
+                          onChange={(value) => handleItemChange(item.id, "flatDiscount", value)}
+                          className="p-1 w-16 rounded-md border border-gray-300"
                           disabled={isLoading}
                         />
                       </td>
@@ -628,7 +543,7 @@ const ItemsTable = ({
                       <td className="px-4 py-2">
                         <input
                           type="text"
-                          value={item.amount || ""}
+                          value={item.amount ? Number(item.amount).toFixed(2) : ""}
                           className="p-1 w-24 bg-gray-50 rounded-md border border-gray-300"
                           readOnly
                         />
@@ -708,17 +623,7 @@ const ItemsTable = ({
                     {!hideDescription && (
                       <td className="px-4 py-2">
                         <div
-                          className="relative min-w-[200px]"
-                          style={{
-                            width: `${Math.max(
-                              200,
-                              (packagingItem.description || "").length * 8
-                            )}px`,
-                            maxWidth: `${Math.max(
-                              200,
-                              (packagingItem.description || "").length * 8
-                            )}px`
-                          }}
+                          className="w-80"
                         >
                           <textarea
                             value={packagingItem.description || ""}
@@ -730,14 +635,7 @@ const ItemsTable = ({
                               )
                             }
                             className="p-1 w-full rounded-md border border-gray-300 bg-white text-gray-700 resize-none"
-                            style={{
-                              height: "auto",
-                              minHeight: "32px",
-                              maxWidth: `${Math.max(
-                                200,
-                                (packagingItem.description || "").length * 8
-                              )}px`
-                            }}
+                            rows={1}
                             placeholder="Enter description"
                             disabled={isLoading}
                           />
@@ -768,25 +666,11 @@ const ItemsTable = ({
 
                     {!hideQty && (
                       <td className="px-4 py-2">
-                        <input
-                          type="number"
-                          value={packagingItem.qty || ""}
-                          onChange={(e) =>
-                            handleItemChange(
-                              packagingItem.id,
-                              "qty",
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
+                        <DecimalInput
+                          value={packagingItem.qty}
+                          onChange={(value) => handleItemChange(packagingItem.id, "qty", value)}
                           placeholder="0"
-                          className="p-1 w-16 rounded-md border border-gray-300 no-spinner bg-white text-gray-700"
-                          onWheel={(e) => e.target.blur()}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                              e.preventDefault();
-                            }
-                          }}
-                          min="0"
+                          className="p-1 w-16 rounded-md border border-gray-300 bg-white text-gray-700"
                           disabled={isLoading}
                         />
                       </td>
@@ -824,26 +708,11 @@ const ItemsTable = ({
 
                     {!hideRate && (
                       <td className="px-4 py-2">
-                        <input
-                          type="number"
-                          value={packagingItem.rate || ""}
-                          onChange={(e) =>
-                            handleItemChange(
-                              packagingItem.id,
-                              "rate",
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
+                        <DecimalInput
+                          value={packagingItem.rate}
+                          onChange={(value) => handleItemChange(packagingItem.id, "rate", value)}
                           placeholder="0.00"
-                          className="p-1 w-24 rounded-md border border-gray-300 no-spinner bg-white text-gray-700"
-                          onWheel={(e) => e.target.blur()}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                              e.preventDefault();
-                            }
-                          }}
-                          step="0.01"
-                          min="0"
+                          className="p-1 w-24 rounded-md border border-gray-300 bg-white text-gray-700"
                           disabled={isLoading}
                         />
                       </td>
@@ -851,27 +720,12 @@ const ItemsTable = ({
 
                     {!hideDisc && (
                       <td className="px-4 py-2">
-                        <input
-                          type="number"
-                          value={packagingItem.discount || ""}
-                          onChange={(e) =>
-                            handleItemChange(
-                              packagingItem.id,
-                              "discount",
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
+                        <DecimalInput
+                          max={100}
+                          value={packagingItem.discount}
+                          onChange={(value) => handleItemChange(packagingItem.id, "discount", value)}
                           placeholder="0"
-                          className="p-1 w-20 rounded-md border border-gray-300 no-spinner bg-white text-gray-700"
-                          onWheel={(e) => e.target.blur()}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                              e.preventDefault();
-                            }
-                          }}
-                          step="0.01"
-                          min="0"
-                          max="100"
+                          className="p-1 w-20 rounded-md border border-gray-300 bg-white text-gray-700"
                           disabled={isLoading}
                         />
                       </td>
@@ -879,26 +733,11 @@ const ItemsTable = ({
 
                     {!hideFlatDisc && (
                       <td className="px-4 py-2">
-                        <input
-                          type="number"
-                          value={packagingItem.flatDiscount || ""}
-                          onChange={(e) =>
-                            handleItemChange(
-                              packagingItem.id,
-                              "flatDiscount",
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
+                        <DecimalInput
+                          value={packagingItem.flatDiscount}
+                          onChange={(value) => handleItemChange(packagingItem.id, "flatDiscount", value)}
                           placeholder="0"
-                          className="p-1 w-16 rounded-md border border-gray-300 no-spinner bg-white text-gray-700"
-                          onWheel={(e) => e.target.blur()}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                              e.preventDefault();
-                            }
-                          }}
-                          step="0.01"
-                          min="0"
+                          className="p-1 w-16 rounded-md border border-gray-300 bg-white text-gray-700"
                           disabled={isLoading}
                         />
                       </td>
@@ -908,7 +747,7 @@ const ItemsTable = ({
                       <td className="px-4 py-2">
                         <input
                           type="text"
-                          value={packagingItem.amount || "0.00"}
+                          value={Number(packagingItem.amount || 0).toFixed(2)}
                           className="p-1 w-24 bg-gray-400 rounded-md border border-gray-500 text-gray-800 cursor-not-allowed"
                           readOnly
                         />
@@ -981,17 +820,7 @@ const ItemsTable = ({
                     {!hideDescription && (
                       <td className="px-4 py-2">
                         <div
-                          className="relative min-w-[200px]"
-                          style={{
-                            width: `${Math.max(
-                              200,
-                              (freightItem.description || "").length * 8
-                            )}px`,
-                            maxWidth: `${Math.max(
-                              200,
-                              (freightItem.description || "").length * 8
-                            )}px`
-                          }}
+                          className="w-80"
                         >
                           <textarea
                             value={freightItem.description || ""}
@@ -1003,14 +832,7 @@ const ItemsTable = ({
                               )
                             }
                             className="p-1 w-full rounded-md border border-gray-300 bg-white text-gray-700 resize-none"
-                            style={{
-                              height: "auto",
-                              minHeight: "32px",
-                              maxWidth: `${Math.max(
-                                200,
-                                (freightItem.description || "").length * 8
-                              )}px`
-                            }}
+                            rows={1}
                             placeholder="Enter description"
                             disabled={isLoading}
                           />
@@ -1041,25 +863,11 @@ const ItemsTable = ({
 
                     {!hideQty && (
                       <td className="px-4 py-2">
-                        <input
-                          type="number"
-                          value={freightItem.qty || ""}
-                          onChange={(e) =>
-                            handleItemChange(
-                              freightItem.id,
-                              "qty",
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
+                        <DecimalInput
+                          value={freightItem.qty}
+                          onChange={(value) => handleItemChange(freightItem.id, "qty", value)}
                           placeholder="0"
-                          className="p-1 w-16 rounded-md border border-gray-300 no-spinner bg-white text-gray-700"
-                          onWheel={(e) => e.target.blur()}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                              e.preventDefault();
-                            }
-                          }}
-                          min="0"
+                          className="p-1 w-16 rounded-md border border-gray-300 bg-white text-gray-700"
                           disabled={isLoading}
                         />
                       </td>
@@ -1097,26 +905,11 @@ const ItemsTable = ({
 
                     {!hideRate && (
                       <td className="px-4 py-2">
-                        <input
-                          type="number"
-                          value={freightItem.rate || ""}
-                          onChange={(e) =>
-                            handleItemChange(
-                              freightItem.id,
-                              "rate",
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
+                        <DecimalInput
+                          value={freightItem.rate}
+                          onChange={(value) => handleItemChange(freightItem.id, "rate", value)}
                           placeholder="0.00"
-                          className="p-1 w-24 rounded-md border border-gray-300 no-spinner bg-white text-gray-700"
-                          onWheel={(e) => e.target.blur()}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                              e.preventDefault();
-                            }
-                          }}
-                          step="0.01"
-                          min="0"
+                          className="p-1 w-24 rounded-md border border-gray-300 bg-white text-gray-700"
                           disabled={isLoading}
                         />
                       </td>
@@ -1124,27 +917,12 @@ const ItemsTable = ({
 
                     {!hideDisc && (
                       <td className="px-4 py-2">
-                        <input
-                          type="number"
-                          value={freightItem.discount || ""}
-                          onChange={(e) =>
-                            handleItemChange(
-                              freightItem.id,
-                              "discount",
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
+                        <DecimalInput
+                          max={100}
+                          value={freightItem.discount}
+                          onChange={(value) => handleItemChange(freightItem.id, "discount", value)}
                           placeholder="0"
-                          className="p-1 w-20 rounded-md border border-gray-300 no-spinner bg-white text-gray-700"
-                          onWheel={(e) => e.target.blur()}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                              e.preventDefault();
-                            }
-                          }}
-                          step="0.01"
-                          min="0"
-                          max="100"
+                          className="p-1 w-20 rounded-md border border-gray-300 bg-white text-gray-700"
                           disabled={isLoading}
                         />
                       </td>
@@ -1152,26 +930,11 @@ const ItemsTable = ({
 
                     {!hideFlatDisc && (
                       <td className="px-4 py-2">
-                        <input
-                          type="number"
-                          value={freightItem.flatDiscount || ""}
-                          onChange={(e) =>
-                            handleItemChange(
-                              freightItem.id,
-                              "flatDiscount",
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
+                        <DecimalInput
+                          value={freightItem.flatDiscount}
+                          onChange={(value) => handleItemChange(freightItem.id, "flatDiscount", value)}
                           placeholder="0"
-                          className="p-1 w-16 rounded-md border border-gray-300 no-spinner bg-white text-gray-700"
-                          onWheel={(e) => e.target.blur()}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                              e.preventDefault();
-                            }
-                          }}
-                          step="0.01"
-                          min="0"
+                          className="p-1 w-16 rounded-md border border-gray-300 bg-white text-gray-700"
                           disabled={isLoading}
                         />
                       </td>
@@ -1181,7 +944,7 @@ const ItemsTable = ({
                       <td className="px-4 py-2">
                         <input
                           type="text"
-                          value={freightItem.amount || "0.00"}
+                          value={Number(freightItem.amount || 0).toFixed(2)}
                           className="p-1 w-24 bg-gray-400 rounded-md border border-gray-500 text-gray-800 cursor-not-allowed"
                           readOnly
                         />
@@ -1243,10 +1006,7 @@ const ItemsTable = ({
                     Total Qty:
                   </td>
                   <td className="px-4 py-2">
-                    {quotationData.items.reduce(
-                      (sum, item) => sum + (Number(item.qty) || 0),
-                      0
-                    )}
+                    {Number(quotationData.items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0).toFixed(3))}
                   </td>
                   <td></td>
                 </tr>
@@ -1397,24 +1157,13 @@ const ItemsTable = ({
                     Special Discount:
                   </td>
                   <td className="px-4 py-2">
-                    <input
-                      type="number"
-                      value={specialDiscount || ""}
-                      onChange={(e) => {
-                        const value = e.target.value;
+                    <DecimalInput
+                      value={specialDiscount}
+                      onChange={(value) => {
                         setSpecialDiscount(value);
                         handleSpecialDiscountChange(value);
                       }}
-                      className="p-1 w-24 rounded-md border border-gray-300 no-spinner"
-                      onWheel={(e) => e.target.blur()}
-                      onKeyDown={(e) => {
-                        if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                          e.preventDefault();
-                        }
-                      }}
-                      step="0.01"
-                      min="0"
-                      placeholder=""
+                      className="p-1 w-24 rounded-md border border-gray-300"
                       disabled={isLoading}
                     />
                   </td>

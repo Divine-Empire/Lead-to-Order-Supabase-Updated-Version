@@ -123,12 +123,12 @@ const numberToWords = (num) => {
 };
 
 // Formatting helper
-const formatCurrency = (value) => {
+const formatCurrency = (value, maxDecimals = 2) => {
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
     minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    maximumFractionDigits: maxDecimals,
   })
     .format(value || 0)
     .replace("₹", "")
@@ -638,18 +638,18 @@ const QuotationPDFDocument = ({
     const offered = (Number(sr.rate) > 0 || Boolean(sr.name)) && (!finalization || isPicked(item, key));
     if (!offered) return "—"; // series not offered (or not finalised) for this item
     if (col === "qty") return String(Number(item.qty) || 0);
-    if (col === "rate") return `₹${formatCurrency(sr.rate)}`;
+    if (col === "rate") return `₹${formatCurrency(sr.rate, 3)}`;
     if (col === "disc") return `${sr.discount || 0}%`;
-    if (col === "flat") return `₹${formatCurrency(sr.flatDiscount)}`;
+    if (col === "flat") return `₹${formatCurrency(sr.flatDiscount, 3)}`;
     if (col === "amount") return `₹${formatCurrency(sr.amount)}`;
     return "";
   };
   const simpleCellText = (item, col) => {
     if (col === "spec") return item.description || " ";
     if (col === "qty") return String(Number(item.qty) || 0);
-    if (col === "rate") return `₹${formatCurrency(item.rate)}`;
+    if (col === "rate") return `₹${formatCurrency(item.rate, 3)}`;
     if (col === "disc") return `${item.discount || 0}%`;
-    if (col === "flat") return `₹${formatCurrency(item.flatDiscount)}`;
+    if (col === "flat") return `₹${formatCurrency(item.flatDiscount, 3)}`;
     if (col === "amount") return `₹${formatCurrency(item.amount)}`;
     return "";
   };

@@ -115,12 +115,12 @@ const numberToWords = (num) => {
 };
 
 // Formatting helper
-const formatCurrency = (value) => {
+const formatCurrency = (value, maxDecimals = 2) => {
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
     minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    maximumFractionDigits: maxDecimals,
   })
     .format(value || 0)
     .replace("₹", "")
@@ -790,9 +790,9 @@ const QuotationPDFDocument = ({
                   else if (header === "GST %") cellContent = `${item.gst || 18}%`;
                   else if (header === "Qty") cellContent = Number(item.qty) || 1;
                   else if (header === "Units") cellContent = item.units || "Nos";
-                  else if (header === "Rate") cellContent = `₹${formatCurrency(item.rate || 0)}`;
+                  else if (header === "Rate") cellContent = `₹${formatCurrency(item.rate || 0, 3)}`;
                   else if (header === "Disc %") cellContent = `${item.discount || 0}%`;
-                  else if (header === "Flat Disc") cellContent = `₹${formatCurrency(item.flatDiscount || 0)}`;
+                  else if (header === "Flat Disc") cellContent = `₹${formatCurrency(item.flatDiscount || 0, 3)}`;
                   else if (header === "Amount") cellContent = `₹${formatCurrency(item.amount || 0)}`;
 
                   return (
@@ -900,7 +900,7 @@ const QuotationPDFDocument = ({
                       { textAlign: lastColStyle.textAlign, fontSize: dynamicFontSize },
                     ]}
                   >
-                    {items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0)}
+                    {Number(items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0).toFixed(3))}
                   </Text>
                 </View>
               </View>

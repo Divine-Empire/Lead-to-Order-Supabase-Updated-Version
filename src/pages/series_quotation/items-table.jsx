@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useCompressedImage, imageCandidates, isHttpUrl } from "./image-service";
 import { PlusIcon, TrashIcon } from "../../components/Icons";
 import { ITEM_UNITS } from "../../utils/itemCatalog";
+import DecimalInput from "../../components/DecimalInput";
 import ItemSearchMenu from "../../components/ItemSearchMenu";
 import { fetchCommonGroup } from "../../utils/itemSearch";
 import {
@@ -75,12 +76,6 @@ const recalcTotalsAfterRemoval = (items, isIGST) => {
     sgstRate: isIGST ? 0 : pct(sgstAmount),
     igstRate: isIGST ? pct(igstAmount) : 0,
   };
-};
-
-const parseNumber = (raw) => (raw === "" ? "" : Number.parseFloat(raw) || 0);
-
-const blockArrowKeys = (e) => {
-  if (e.key === "ArrowUp" || e.key === "ArrowDown") e.preventDefault();
 };
 
 // Item picker: searches the DB by common name / item name / code (ItemSearchMenu,
@@ -236,21 +231,11 @@ const ItemsTable = ({
     });
   };
 
-  const spinnerCSS = `
-    .no-spinner::-webkit-outer-spin-button,
-    .no-spinner::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-    .no-spinner { -moz-appearance: textfield; }
-  `;
-
   const numberInput = (props) => (
-    <input
-      type="number"
-      onWheel={(e) => e.target.blur()}
-      onKeyDown={blockArrowKeys}
-      min="0"
+    <DecimalInput
       disabled={isLoading}
       {...props}
-      className={`p-1 rounded-md border no-spinner focus:outline-none ${props.className || ""}`}
+      className={`p-1 rounded-md border focus:outline-none ${props.className || ""}`}
     />
   );
 
@@ -309,9 +294,8 @@ const ItemsTable = ({
         cells.push(
           <td key={`${key}-rate`} className={`${cell} ${border(idx)}`}>
             {numberInput({
-              value: s.rate || "",
-              onChange: (e) => set("rate", parseNumber(e.target.value)),
-              step: "0.01",
+              value: s.rate,
+              onChange: (value) => set("rate", value),
               placeholder: "0.00",
               className: `w-24 border-gray-300 ${band.ring}`,
               "aria-label": `${key} rate, item ${index + 1}`,
@@ -322,10 +306,9 @@ const ItemsTable = ({
         cells.push(
           <td key={`${key}-disc`} className={`${cell} ${border(idx)}`}>
             {numberInput({
-              value: s.discount || "",
-              onChange: (e) => set("discount", parseNumber(e.target.value)),
-              step: "0.01",
-              max: "100",
+              max: 100,
+              value: s.discount,
+              onChange: (value) => set("discount", value),
               title: overCap ? `Lite Plus allows a maximum of ${maxDisc}% discount` : undefined,
               className: `w-20 ${overCap ? "border-[#F59E0B] bg-[#FFFBEB]" : "border-gray-300"} ${band.ring}`,
               "aria-label": `${key} discount percent, item ${index + 1}`,
@@ -337,9 +320,8 @@ const ItemsTable = ({
         cells.push(
           <td key={`${key}-flat`} className={`${cell} ${border(idx)}`}>
             {numberInput({
-              value: s.flatDiscount || "",
-              onChange: (e) => set("flatDiscount", parseNumber(e.target.value)),
-              step: "0.01",
+              value: s.flatDiscount,
+              onChange: (value) => set("flatDiscount", value),
               className: `w-20 border-gray-300 ${band.ring}`,
               "aria-label": `${key} flat discount, item ${index + 1}`,
             })}
@@ -462,8 +444,8 @@ const ItemsTable = ({
         {!hideQty && (
           <td className={`px-2 py-2 ${bg} align-top`}>
             {numberInput({
-              value: item.qty === "" ? "" : item.qty || "",
-              onChange: (e) => handleItemChange(item.id, "qty", parseNumber(e.target.value)),
+              value: item.qty,
+              onChange: (value) => handleItemChange(item.id, "qty", value),
               className: `w-16 ${simple ? "border-gray-500 bg-white" : "border-gray-300 focus:border-primary"}`,
               "aria-label": `${item.name || "Item"} qty`,
             })}
@@ -512,11 +494,11 @@ const ItemsTable = ({
           </td>
         );
       } else if (col === "rate") {
-        cells.push(<td key="rate" className={`${simpleCell} ${border}`}>{numberInput({ value: item.rate || "", onChange: (e) => set("rate", parseNumber(e.target.value) || 0), step: "0.01", placeholder: "0.00", className: "w-24 border-gray-500 bg-white", "aria-label": `${item.name} rate` })}</td>);
+        cells.push(<td key="rate" className={`${simpleCell} ${border}`}>{numberInput({ value: item.rate, onChange: (value) => set("rate", value), placeholder: "0.00", className: "w-24 border-gray-500 bg-white", "aria-label": `${item.name} rate` })}</td>);
       } else if (col === "disc") {
-        cells.push(<td key="disc" className={`${simpleCell} ${border}`}>{numberInput({ value: item.discount || "", onChange: (e) => set("discount", parseNumber(e.target.value) || 0), step: "0.01", max: "100", className: "w-20 border-gray-500 bg-white", "aria-label": `${item.name} discount percent` })}</td>);
+        cells.push(<td key="disc" className={`${simpleCell} ${border}`}>{numberInput({ max: 100, value: item.discount, onChange: (value) => set("discount", value), className: "w-20 border-gray-500 bg-white", "aria-label": `${item.name} discount percent` })}</td>);
       } else if (col === "flat") {
-        cells.push(<td key="flat" className={`${simpleCell} ${border}`}>{numberInput({ value: item.flatDiscount || "", onChange: (e) => set("flatDiscount", parseNumber(e.target.value) || 0), step: "0.01", className: "w-20 border-gray-500 bg-white", "aria-label": `${item.name} flat discount` })}</td>);
+        cells.push(<td key="flat" className={`${simpleCell} ${border}`}>{numberInput({ value: item.flatDiscount, onChange: (value) => set("flatDiscount", value), className: "w-20 border-gray-500 bg-white", "aria-label": `${item.name} flat discount` })}</td>);
       } else if (col === "amount") {
         cells.push(<td key="amount" className={`${simpleCell} ${border}`}><input type="text" value={item.amount ? money(item.amount) : ""} className="p-1 w-24 rounded-md border border-gray-500 bg-gray-400" readOnly aria-label={`${item.name} amount`} /></td>);
       } else {
@@ -553,7 +535,6 @@ const ItemsTable = ({
 
   return (
     <div className="p-4 bg-white rounded-lg border shadow-sm">
-      <style>{spinnerCSS}</style>
       <div className="space-y-4">
         <div className="flex flex-wrap justify-between items-center gap-2">
           <div>
@@ -717,22 +698,17 @@ const ItemsTable = ({
         {/* Special discount (deducted from each series' grand total) + total qty */}
         <div className="flex justify-end">
           <div className="w-full max-w-md rounded-md border border-gray-200 px-4 py-2 text-sm">
-            {!hide("hideTotalQty") && summaryRow("Total Qty", items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0))}
+            {!hide("hideTotalQty") && summaryRow("Total Qty", Number(items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0).toFixed(3)))}
             {!hide("hideSpecialDiscount") &&
               summaryRow("Special Discount (each series)", null, {
                 children: (
-                  <input
-                    type="number"
-                    value={specialDiscount || ""}
-                    onChange={(e) => {
-                      setSpecialDiscount(e.target.value);
-                      handleSpecialDiscountChange(e.target.value);
+                  <DecimalInput
+                    value={specialDiscount}
+                    onChange={(value) => {
+                      setSpecialDiscount(value);
+                      handleSpecialDiscountChange(value);
                     }}
-                    className="p-1 w-28 rounded-md border border-gray-300 no-spinner text-right"
-                    onWheel={(e) => e.target.blur()}
-                    onKeyDown={blockArrowKeys}
-                    step="0.01"
-                    min="0"
+                    className="p-1 w-28 rounded-md border border-gray-300 text-right"
                     disabled={isLoading}
                     aria-label="Special discount"
                   />

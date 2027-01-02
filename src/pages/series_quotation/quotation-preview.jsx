@@ -13,7 +13,8 @@ import maniquipLogo from "../../assests/maniquip-logo-screenshot.png";
 import { useCompressedImage, imageCandidates, isHttpUrl } from "./image-service";
 import { resolvePdfColumns, COL_WEIGHT, COL_LABEL } from "./pdf-columns";
 
-const money = (v) => `${v < 0 ? "-" : ""}₹${Math.abs(Number(v || 0)).toFixed(2)}`;
+const money = (v, maxDecimals = 2) =>
+  `${v < 0 ? "-" : ""}₹${Math.abs(Number(v || 0)).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: maxDecimals, useGrouping: false })}`;
 
 const BAND_HEAD = { lite: "bg-[#F0F6FC] text-[#174D7C]", ultra: "bg-[#DCFCE7] text-[#166534]" };
 
@@ -109,9 +110,9 @@ function SeriesItemsTable({ quotationData, hiddenColumns, specialDiscount }) {
                     content = <MediaCell image={sr.image} video={sr.video} />;
                   } else if (offered) {
                     if (c === "qty") content = Number(item.qty) || 0;
-                    else if (c === "rate") content = money(sr.rate);
+                    else if (c === "rate") content = money(sr.rate, 3);
                     else if (c === "disc") content = `${sr.discount || 0}%`;
-                    else if (c === "flat") content = money(sr.flatDiscount);
+                    else if (c === "flat") content = money(sr.flatDiscount, 3);
                     else if (c === "amount") content = money(sr.amount);
                   }
                   return <td key={`${key}-${c}`} className={`${cell} ${idx === 0 ? "border-l-2 border-l-[#9ca3af]" : ""}`}>{content}</td>;
@@ -127,9 +128,9 @@ function SeriesItemsTable({ quotationData, hiddenColumns, specialDiscount }) {
                 let content = "";
                 if (c === "spec") content = item.description || "";
                 else if (c === "qty") content = Number(item.qty) || 0;
-                else if (c === "rate") content = money(item.rate);
+                else if (c === "rate") content = money(item.rate, 3);
                 else if (c === "disc") content = `${item.discount || 0}%`;
-                else if (c === "flat") content = money(item.flatDiscount);
+                else if (c === "flat") content = money(item.flatDiscount, 3);
                 else if (c === "amount") content = money(item.amount);
                 return <td key={c} className={`${cell} ${idx === 0 ? "border-l-2 border-l-[#9ca3af]" : ""}`}>{content}</td>;
               })}

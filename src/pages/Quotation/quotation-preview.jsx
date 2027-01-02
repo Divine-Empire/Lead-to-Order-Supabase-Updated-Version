@@ -168,14 +168,14 @@ const QuotationPreview = ({
                   <td className="p-2 border">{item.qty}</td>
                   <td className="p-2 border">{item.units}</td>
                   <td className="p-2 border">
-                    ₹{Number(item.rate).toFixed(2)}
+                    ₹{Number(item.rate || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 3, useGrouping: false })}
                   </td>
                   {!hiddenColumns?.hideDisc && (
                     <td className="p-2 border">{item.discount}%</td>
                   )}
                   {!hiddenColumns?.hideFlatDisc && (
                     <td className="p-2 border">
-                      ₹{Number(item.flatDiscount).toFixed(2)}
+                      ₹{Number(item.flatDiscount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 3, useGrouping: false })}
                     </td>
                   )}
                   <td className="p-2 border">
@@ -214,7 +214,7 @@ const QuotationPreview = ({
                   Total Qty
                 </td>
                 <td className="p-2 border">
-                  {quotationData.items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0)}
+                  {Number(quotationData.items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0).toFixed(3))}
                 </td>
               </tr>
               {!hiddenColumns?.hideTotalFlatDisc && (
